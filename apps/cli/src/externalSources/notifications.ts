@@ -10,6 +10,7 @@ export type { NotificationPreferences } from './notificationPreferences';
 export interface Notice {
  key: string;
  sourceId: string;
+ sourceAdapter: string;
  sessionId: string;
  sessionKey: string;
  runId: string;
@@ -17,6 +18,8 @@ export interface Notice {
  sequence: number;
  sourceName: string;
  title?: string;
+ localChatSessionId?: string;
+ localChatRunSequence?: number;
 }
 interface Observation {
  sources: SourceConfig[];
@@ -28,6 +31,7 @@ interface Observation {
  aliases?: Record<string, string>;
  nowSec: number;
  baseline?: boolean;
+ extraNotices?: readonly Notice[];
 }
 interface ObservationResult { attempted: number; failed: number; storageError: boolean }
 const terminal = (kind: string): kind is 'completed' | 'failed' | 'cancelled' => kind === 'completed' || kind === 'failed' || kind === 'cancelled';
@@ -50,13 +54,14 @@ function candidates(input: Observation, includeTransitions: boolean): Notice[] {
   // presentation's manual override excludes even a matching real terminal run.
   const selectedKind = kind as Notice['kind'];
   const alias = input.aliases && Object.hasOwn(input.aliases, session.id) ? sanitizeTitle(input.aliases[session.id]) : undefined;
-  const title = input.preferences.showTitles ? alias ?? sanitizeTitle(session.title) : undefined;
-  notices.push({ key: noticeKey(session, selectedKind), sourceId: session.sourceId, sessionId: session.sessionId, sessionKey: session.id, runId: session.runId, kind: selectedKind, sequence: session.sequence, sourceName: source.name, ...(title === undefined ? {} : { title }) });
+  const title = input.preferences.showTitles ? alias : undefined;
+  notices.push({ key: noticeKey(session, selectedKind), sourceId: session.sourceId, sourceAdapter: source.adapter, sessionId: session.sessionId, sessionKey: session.id, runId: session.runId, kind: selectedKind, sequence: session.sequence, sourceName: source.name, ...(title === undefined ? {} : { title }) });
  };
  // Accepted intermediate terminal states must survive a following run in the same consume.
  if (includeTransitions) for (const session of input.transitions ?? []) if (terminal(session.kind)) add(session, false);
  for (const session of input.sessions) if (terminal(session.kind)) add(session, false);
  for (const session of input.sessions) if (!terminal(session.kind)) add(session, true);
+ if (input.extraNotices) notices.push(...input.extraNotices);
  return notices;
 }
 
@@ -132,6 +137,77 @@ export class NotificationLedger {
    this.keys = next;
    return true;
   } catch { return false; }
+ }
+
+ /** Export a validated copy of the reserved keys for migration rollback bookkeeping. */
+ readReservedKeys(): Promise<Readonly<{ ok: true; keys: string[]; existed: boolean }> | Readonly<{ ok: false; errorCode: 'invalid_journal' | 'io' }>> {
+  const task = this.queue.then(async () => {
+   if (!await this.load()) return { ok: false as const, errorCode: 'invalid_journal' as const };
+   return { ok: true as const, keys: [...this.keys], existed: this.existingJournal };
+  });
+  this.queue = task.catch(() => {});
+  return task;
+ }
+
+ /** Merge historical legacy notifier keys into the local journal without replaying them. */
+ mergeReservedKeys(keys: readonly string[]): Promise<Readonly<{ ok: true; addedKeys: string[]; keys: string[] }> | Readonly<{ ok: false; errorCode: 'invalid_journal' | 'invalid_key' | 'limit_exceeded' | 'io' }>> {
+  const task = this.queue.then(async () => {
+   if (!Array.isArray(keys) || keys.length > this.limit) return { ok: false as const, errorCode: 'invalid_key' as const };
+   for (const key of keys) {
+    try { validateNotificationJournal({ version: 1, keys: [key] }, 1); }
+    catch { return { ok: false as const, errorCode: 'invalid_key' as const }; }
+   }
+   if (!await this.load()) return { ok: false as const, errorCode: 'invalid_journal' as const };
+   const next = new Set(this.keys);
+   const addedKeys: string[] = [];
+   for (const key of keys) {
+    if (next.has(key)) continue;
+    next.add(key);
+    addedKeys.push(key);
+   }
+   if (next.size > this.limit) return { ok: false as const, errorCode: 'limit_exceeded' as const };
+   if (addedKeys.length > 0) {
+    try {
+     await atomicJSON(this.filePath, { version: 1, keys: [...next] });
+    } catch {
+     return { ok: false as const, errorCode: 'io' as const };
+    }
+    this.keys = next;
+    this.existingJournal = true;
+   }
+   return { ok: true as const, addedKeys, keys: [...next] };
+  });
+  this.queue = task.catch(() => {});
+  return task;
+ }
+
+ /** Remove exactly the keys reserved by a rolled-back migration while retaining later real entries. */
+ removeReservedKeys(keys: readonly string[], options: Readonly<{ removeIfEmpty?: boolean }> = {}): Promise<Readonly<{ ok: true; keys: string[] }> | Readonly<{ ok: false; errorCode: 'invalid_journal' | 'io' }>> {
+  const task = this.queue.then(async () => {
+   if (!await this.load()) return { ok: false as const, errorCode: 'invalid_journal' as const };
+   const remove = new Set(Array.isArray(keys) ? keys : []);
+   const next = new Set([...this.keys].filter((key) => !remove.has(key)));
+   if (next.size !== this.keys.size || (options.removeIfEmpty && next.size === 0 && this.existingJournal)) {
+    try {
+     if (options.removeIfEmpty && next.size === 0) {
+      const { unlink } = await import('node:fs/promises');
+      await unlink(this.filePath).catch((error: NodeJS.ErrnoException) => {
+       if (error.code !== 'ENOENT') throw error;
+      });
+      this.existingJournal = false;
+     } else {
+      await atomicJSON(this.filePath, { version: 1, keys: [...next] });
+      this.existingJournal = true;
+     }
+    } catch {
+     return { ok: false as const, errorCode: 'io' as const };
+    }
+    this.keys = next;
+   }
+   return { ok: true as const, keys: [...next] };
+  });
+  this.queue = task.catch(() => {});
+  return task;
  }
 
  private async observeSerial(input: Observation, deliver: (notice: Notice) => Promise<boolean>): Promise<ObservationResult> {

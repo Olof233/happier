@@ -7,7 +7,7 @@ function readJson(filePath: string) {
 }
 
 describe('Tauri updater endpoints', () => {
-    it('uses ui-desktop-* release tags for desktop update feeds', () => {
+    it('keeps local desktop configs free of remote update feed endpoints', () => {
         const stableConfigPath = path.resolve(__dirname, '../../../src-tauri/tauri.conf.json');
         const previewConfigPath = path.resolve(__dirname, '../../../src-tauri/tauri.preview.conf.json');
         const publicdevConfigPath = path.resolve(__dirname, '../../../src-tauri/tauri.publicdev.conf.json');
@@ -16,14 +16,9 @@ describe('Tauri updater endpoints', () => {
         const previewConfig = readJson(previewConfigPath);
         const publicdevConfig = readJson(publicdevConfigPath);
 
-        expect(stableConfig.plugins.updater.endpoints).toEqual([
-            'https://github.com/happier-dev/happier/releases/download/ui-desktop-stable/latest.json',
-        ]);
-        expect(previewConfig.plugins.updater.endpoints).toEqual([
-            'https://github.com/happier-dev/happier/releases/download/ui-desktop-preview/latest.json',
-        ]);
-        expect(publicdevConfig.plugins.updater.endpoints).toEqual([
-            'https://github.com/happier-dev/happier/releases/download/ui-desktop-dev/latest.json',
-        ]);
+        for (const config of [stableConfig, previewConfig, publicdevConfig]) {
+            expect(config.plugins?.updater).toBeUndefined();
+            expect(JSON.stringify(config)).not.toContain('/releases/download/ui-desktop-');
+        }
     });
 });

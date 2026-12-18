@@ -63,6 +63,24 @@ describe('usePetAnimatedFrame', () => {
         expect(hook.getCurrent()).toMatchObject({ state: 'idle', row: 0, frame: 0 });
     });
 
+    it('keeps the thinking animation running past three loops', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        const runningDurationMs = totalDurationMs('running');
+
+        const hook = await renderHook(() => usePetAnimatedFrame({
+            state: 'running',
+            reducedMotion: false,
+            animationSpeeds: { running: 3 },
+        }));
+
+        await act(async () => {
+            vi.advanceTimersByTime(((runningDurationMs / 3) * 100) + PET_ANIMATION_TICK_MS);
+        });
+        expect(hook.getCurrent().state).toBe('running');
+        expect(hook.getCurrent().row).toBe(7);
+    });
+
     it('uses the requested state first frame when reduced motion is enabled', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(0);

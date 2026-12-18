@@ -47,6 +47,7 @@ import { applyStartupMetadataUpdateToSession, buildModelOverride, buildPermissio
 import { initializeRuntimeOverridesSynchronizer } from '@/agent/runtime/runtimeOverridesSynchronizer';
 import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
 import { createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { attachWorkspaceGitBaselineToNewSessionMetadata } from '@/agent/runtime/workspaceGitBaselineMetadata';
 import { readSessionTranscriptStorage } from '@/agent/runtime/readSessionTranscriptStorage';
 import { resolveClaudeConfigDirEnvOverlay } from './utils/resolveClaudeConfigDirEnvOverlay';
 import { readSessionAttachMetadataIdentityPolicyFromEnv } from '@/agent/runtime/readSessionAttachMetadataIdentityPolicyFromEnv';
@@ -103,6 +104,7 @@ import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequest
 import { publishClaudeSessionModelsMetadataBestEffort } from '@/backends/claude/sessionControls/publishClaudeSessionModelsMetadataBestEffort';
 import {
     probeClaudeInstalledRuntimeCapabilities,
+    resolveClaudeHelpProbeTimeoutMs,
     resolveClaudeInstalledRuntimeSessionMode,
 } from '@/backends/claude/sessionControls/probeClaudeInstalledRuntimeCapabilities';
 import {
@@ -291,7 +293,21 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const startedBy = options.startedBy ?? 'terminal';
     const startingMode = options.startingMode ?? 'local';
     const daemonUnifiedTerminalPin = readDaemonClaudeUnifiedTerminalPin(startedBy, process.env);
-    const initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ metaDefaults: options.claudeRemoteMetaDefaults, requestedTerminalHost: options.terminalRuntime?.requested, pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin });
+    const initialModeInputs = {
+        metaDefaults: options.claudeRemoteMetaDefaults,
+        requestedTerminalHost: options.terminalRuntime?.requested,
+        pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin,
+    };
+    let initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState(initialModeInputs);
+    if (initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled && startedBy === 'terminal'
+        && process.stdin.isTTY && process.stdout.isTTY) {
+        const { resolveInheritedHerdrCoreRuntime } = await import('@/terminal/runtime/inheritedHerdrCoreRuntime');
+        const terminalRuntime = await resolveInheritedHerdrCoreRuntime({ terminalRuntime: options.terminalRuntime ?? null, env: process.env, startedBy });
+        if (terminalRuntime && terminalRuntime !== options.terminalRuntime) {
+            options = { ...options, terminalRuntime };
+            initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ ...initialModeInputs, requestedTerminalHost: terminalRuntime.requested });
+        }
+    }
     if (options.initialPrompt !== undefined && startingMode === 'remote' && !initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled) {
         throw new Error('--prompt needs the Claude unified terminal in remote mode. Enable it in account settings, or start without --prompt.');
     }
@@ -390,6 +406,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
 
     const metadata = pendingFirstInputCommitter.prepareNewSessionMetadata(baseMetadata);
+    if (!existingSessionId) {
+        await attachWorkspaceGitBaselineToNewSessionMetadata({
+            metadata,
+            directory: workingDirectory,
+        });
+    }
 
     // Let the daemon track externally started terminal sessions immediately, even if
     // upstream session creation is delayed. A later report with the real session id
@@ -436,19 +458,14 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                     await runtimeActivity.lifecycle.attachSession(session);
                     const turnDiffBridge = createClaudeRawMessageTurnDiffBridge({
                         getSessionId: () => session.sessionId ?? 'unknown',
-                        sendMessage: (message) => {
-                            session.sendClaudeSessionMessage(message);
-                        },
                     });
                     const scanner = await createSessionScanner({
                         sessionId: null,
                         workingDirectory,
-                        onMessage: (msg) => {
-                            const bridged = turnDiffBridge.observe(msg);
-                            if (bridged) {
-                                session.sendClaudeSessionMessage(bridged);
-                                turnDiffBridge.flushAfterForwardIfNeeded();
-                            }
+                        onMessage: async (msg) => {
+                            const rows: Array<{ message: typeof msg }> = [];
+                            turnDiffBridge.observe(msg, (message) => rows.push({ message }));
+                            await session.enqueueClaudeTranscriptMessages(rows);
                         },
                     });
                     if (offlineSessionId) scanner.onNewSession(offlineSessionId);
@@ -658,7 +675,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }
         }
 
-    let currentClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ metaDefaults: options.claudeRemoteMetaDefaults, requestedTerminalHost: options.terminalRuntime?.requested, pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin });
+    let currentClaudeRemoteMetaState = initialClaudeRemoteMetaState;
     const sessionRuntimeModeKind = normalizeClaudeRemoteMode(currentClaudeRemoteMetaState).kind;
     const unifiedTerminalRuntimeActive = sessionRuntimeModeKind === 'unifiedTerminal';
     const adoptEndpointRecovery = unifiedTerminalRuntimeActive
@@ -713,12 +730,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Used by hook server to notify Session when Claude changes session ID
     let currentSession: import('./session').Session | null = null;
     let didPublishSessionModelsMetadata = false;
-    const resolveClaudeHelpProbeTimeoutMs = (): number => {
-        const raw = process.env.HAPPIER_CLAUDE_HELP_PROBE_TIMEOUT_MS;
-        const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        return process.env.CI ? 3_000 : 1_500;
-    };
     const installedRuntimeCapabilities = await probeClaudeInstalledRuntimeCapabilities({
         cwd: workingDirectory,
         timeoutMs: resolveClaudeHelpProbeTimeoutMs(),
@@ -1578,12 +1589,6 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
             defaultSystemPromptText,
         });
         currentAppendSystemPromptSeeded = true;
-    };
-    const resolveClaudeHelpProbeTimeoutMs = (): number => {
-        const raw = process.env.HAPPIER_CLAUDE_HELP_PROBE_TIMEOUT_MS;
-        const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        return process.env.CI ? 3_000 : 1_500;
     };
     const installedRuntimeCapabilities = await probeClaudeInstalledRuntimeCapabilities({
         cwd: workingDirectory,

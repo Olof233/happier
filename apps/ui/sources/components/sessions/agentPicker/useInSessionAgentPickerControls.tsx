@@ -9,6 +9,8 @@ import {
     type ConnectedServiceBindingsV1,
     type FeatureDecision,
     type SessionAgentTransitionSelectionV1,
+    type SessionHandoffContextModeV1,
+    type SessionHandoffContextV1,
 } from '@happier-dev/protocol';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
@@ -114,6 +116,8 @@ function isSameArmedContinuation(
 ): boolean {
     return persisted?.backendTargetKey === expected.backendTargetKey
         && JSON.stringify(persisted.intent) === JSON.stringify(expected.intent)
+        && JSON.stringify(persisted.handoffContext) === JSON.stringify(expected.handoffContext)
+        && persisted.handoffContextMode === expected.handoffContextMode
         && JSON.stringify(persisted.submission) === JSON.stringify(expected.submission);
 }
 
@@ -256,6 +260,8 @@ function buildArmedContinuation(
     sourceAgentId: string,
     selection: SessionAgentPickerSelection,
     sourceBackendTargetKey: string | null,
+    handoffContext?: SessionHandoffContextV1,
+    handoffContextMode?: SessionHandoffContextModeV1,
 ): ArmedAgentContinuation {
     const sourceBackendTarget = sourceBackendTargetKey && BackendTargetKeySchema.safeParse(sourceBackendTargetKey).success
         ? parseBackendTargetKey(sourceBackendTargetKey)
@@ -263,6 +269,8 @@ function buildArmedContinuation(
     return {
         backendTargetKey: entry.targetKey,
         modelLabel: selection.modelId !== 'default' ? selection.modelLabel ?? null : null,
+        ...(handoffContext ? { handoffContext } : {}),
+        ...(handoffContext && handoffContextMode ? { handoffContextMode } : {}),
         intent: {
             v: 1,
             mode: 'same_session',
@@ -311,6 +319,9 @@ export type InSessionAgentPickerControls = Readonly<{
     armedContinuationModelLabel: string | null;
     /** The pre-dispatch exact input snapshot, if this arm has one. */
     armedContinuationSubmission: ArmedAgentContinuation['submission'] | null;
+    /** Optional structured handoff notes chosen for this armed switch. */
+    armedContinuationHandoffContext: SessionHandoffContextV1 | null;
+    armedContinuationHandoffContextMode: SessionHandoffContextModeV1 | null;
     /**
      * The submitted snapshot's intent, retained for reconciliation even when the
      * original next-message arm is no longer an eligible promise.
@@ -322,6 +333,11 @@ export type InSessionAgentPickerControls = Readonly<{
      * Agent is armed; the account is carried by the armed intent, so it lives and dies with it.
      */
     setArmedContinuationConnectedServices: (connectedServices: ConnectedServiceBindingsV1) => void;
+    /** Records optional structured handoff notes on the armed switch (until dispatch locks it). */
+    setArmedContinuationHandoffContext: (
+        handoffContext: SessionHandoffContextV1 | undefined,
+        mode?: SessionHandoffContextModeV1,
+    ) => void;
     /** Spends the matching live and persisted submission once canonical custody consumes it. */
     clearArmedContinuationSubmissionIfCurrent: (
         submission: SessionArmedAgentContinuationSubmission,
@@ -814,7 +830,14 @@ export function useInSessionAgentPickerControls(
         });
         if (eligibility.status === 'eligible') {
             pendingArmRef.current = null;
-            persistArmedContinuation(buildArmedContinuation(entry, sourceAgentId, selection, source.currentBackendTargetKey));
+            persistArmedContinuation(buildArmedContinuation(
+                entry,
+                sourceAgentId,
+                selection,
+                source.currentBackendTargetKey,
+                armed?.backendTargetKey === entry.targetKey ? armed.handoffContext : undefined,
+                armed?.backendTargetKey === entry.targetKey ? armed.handoffContextMode : undefined,
+            ));
             return;
         }
         // A changed target selection must not leave an arm for the prior one.
@@ -824,7 +847,7 @@ export function useInSessionAgentPickerControls(
         pendingArmRef.current = eligibility.status === 'checking'
             ? { targetKey: entry.targetKey, sourceAgentId, sourceBackendTargetKey: source.currentBackendTargetKey, selection }
             : null;
-    }, [persistArmedContinuation, readInspection, source]);
+    }, [armed, persistArmedContinuation, readInspection, source]);
 
     // The owner's pre-Continue choice of which connected account the armed Agent continues under.
     // It rides the same armed intent (and so the same draft) as the model. The account is not part
@@ -848,8 +871,34 @@ export function useInSessionAgentPickerControls(
             return nextMap;
         });
         pendingArmRef.current = null;
-        persistArmedContinuation(buildArmedContinuation(entry, armed.intent.sourceAgentId, next, source.currentBackendTargetKey));
+        persistArmedContinuation(buildArmedContinuation(
+            entry,
+            armed.intent.sourceAgentId,
+            next,
+            source.currentBackendTargetKey,
+            armed.handoffContext,
+            armed.handoffContextMode,
+        ));
     }, [armed, persistArmedContinuation, source.currentBackendTargetKey, targetEntries]);
+
+    const setArmedContinuationHandoffContext = React.useCallback((
+        handoffContext: SessionHandoffContextV1 | undefined,
+        mode?: SessionHandoffContextModeV1,
+    ) => {
+        if (armed === null) return;
+        if (armed.submission !== undefined) return;
+        if (handoffContext === undefined) {
+            const { handoffContext: _handoffContext, handoffContextMode: _handoffContextMode, ...rest } = armed;
+            persistArmedContinuation(rest);
+            return;
+        }
+        const { handoffContextMode: _oldMode, ...rest } = armed;
+        persistArmedContinuation({
+            ...rest,
+            handoffContext,
+            ...(mode ? { handoffContextMode: mode } : {}),
+        });
+    }, [armed, persistArmedContinuation]);
 
     React.useEffect(() => {
         const pending = pendingArmRef.current;
@@ -871,9 +920,16 @@ export function useInSessionAgentPickerControls(
         if (eligibility.status === 'checking') return;
         pendingArmRef.current = null;
         if (eligibility.status === 'eligible') {
-            persistArmedContinuation(buildArmedContinuation(entry, pending.sourceAgentId, pending.selection, pending.sourceBackendTargetKey));
+            persistArmedContinuation(buildArmedContinuation(
+                entry,
+                pending.sourceAgentId,
+                pending.selection,
+                pending.sourceBackendTargetKey,
+                armed?.backendTargetKey === entry.targetKey ? armed.handoffContext : undefined,
+                armed?.backendTargetKey === entry.targetKey ? armed.handoffContextMode : undefined,
+            ));
         }
-    }, [currentAgentId, featureEnabled, persistArmedContinuation, readInspection, readTargetSelection, source, targetEntries]);
+    }, [armed, currentAgentId, featureEnabled, persistArmedContinuation, readInspection, readTargetSelection, source, targetEntries]);
 
     const targetOptions = React.useMemo(() => {
         // A retained submitted snapshot is already in custody reconciliation. It
@@ -1068,9 +1124,16 @@ export function useInSessionAgentPickerControls(
         armedContinuationModelLabel: featureEnabled ? armed?.modelLabel ?? null : null,
         armedContinuationSubmission: submissionArm?.submission ?? null,
         armedContinuationSubmissionIntent: submissionArm?.intent ?? null,
+        armedContinuationHandoffContext: featureEnabled
+            ? submissionArm?.handoffContext ?? armed?.handoffContext ?? null
+            : null,
+        armedContinuationHandoffContextMode: featureEnabled
+            ? (submissionArm?.handoffContextMode ?? armed?.handoffContextMode ?? null)
+            : null,
         clearArmedContinuationSubmissionIfCurrent,
         clearArmedContinuation,
         setArmedContinuationConnectedServices,
+        setArmedContinuationHandoffContext,
         recordArmedContinuationSubmission,
         onAgentPickerIntent: signalAgentPickerIntent,
         onAgentPickerVisibilityChange,

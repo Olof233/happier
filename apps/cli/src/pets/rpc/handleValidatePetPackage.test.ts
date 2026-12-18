@@ -34,14 +34,18 @@ afterEach(() => {
 });
 
 describe('handleValidatePetPackage', () => {
-  it('keeps local validation available without a server companion feature decision', async () => {
+  it('denies validation when the companion feature contract is disabled', async () => {
     const { handleValidatePetPackage } = await import('./handleValidatePetPackage');
 
     const result = await handleValidatePetPackage({ packagePath: '/tmp/not-validated' }, {
       companionFeatureEnabled: false,
     });
 
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'feature_disabled',
+      error: 'pets.companion is disabled.',
+    });
   });
 
   it('rate limits validate requests through the pet RPC limiter', async () => {

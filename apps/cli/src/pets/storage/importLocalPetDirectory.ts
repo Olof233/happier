@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol';
 
 import { validatePetPackage } from '../validation/validatePetPackage';
+import { normalizeLegacyS0Atlas } from './legacyS0PetAtlas';
 import { importPetPackage, type ImportPetPackageResult } from './importPetPackage';
 
 const LEGACY_MAX_DESCRIPTOR_BYTES = 64 * 1024;
@@ -180,46 +181,13 @@ async function prepareLegacyS0PetPackage(packageRoot: string): Promise<
     return { ok: false, legacy: true, issues: [issue('spritesheet_missing', 'Spritesheet is missing.')] };
   }
 
-  const sharp = (await import('sharp')).default;
-  let format: string | undefined;
-  let width: number | undefined;
-  let height: number | undefined;
-  try {
-    const metadata = await sharp(spritesheetBytes, { failOn: 'error' }).metadata();
-    format = metadata.format;
-    width = metadata.width;
-    height = metadata.height;
-  } catch {
-    return { ok: false, legacy: true, issues: [issue('spritesheet_invalid_media_type', 'Spritesheet must be PNG or WebP.')] };
+  const normalized = await normalizeLegacyS0Atlas(spritesheetBytes);
+  if (!normalized.ok) {
+    return { ok: false, legacy: true, issues: [issue(normalized.issue, normalized.issue === 'spritesheet_invalid_media_type' ? 'Spritesheet must be PNG or WebP.' : 'Spritesheet dimensions do not match the pet atlas contract.')] };
   }
-  if (format !== 'png' && format !== 'webp') {
-    return { ok: false, legacy: true, issues: [issue('spritesheet_invalid_media_type', 'Spritesheet must be PNG or WebP.')] };
-  }
-  if (
-    width !== CANONICAL_WIDTH
-    || (height !== CANONICAL_HEIGHT && height !== LEGACY_S0_HEIGHT)
-  ) {
-    return {
-      ok: false,
-      legacy: true,
-      issues: [issue('spritesheet_invalid_dimensions', 'Spritesheet dimensions do not match the pet atlas contract.')],
-    };
-  }
+  const canonicalBytes = normalized.canonicalBytes;
+  const spritesheetPath = normalized.spritesheetPath;
 
-  let canonicalBytes = spritesheetBytes;
-  if (height === LEGACY_S0_HEIGHT) {
-    try {
-      const cropped = sharp(spritesheetBytes, { failOn: 'error' })
-        .extract({ left: 0, top: 0, width: CANONICAL_WIDTH, height: CANONICAL_HEIGHT });
-      canonicalBytes = format === 'png'
-        ? await cropped.png({ compressionLevel: 9 }).toBuffer()
-        : await cropped.webp({ lossless: true }).toBuffer();
-    } catch {
-      return { ok: false, legacy: true, issues: [issue('spritesheet_invalid_media_type', 'Spritesheet could not be decoded.')] };
-    }
-  }
-
-  const spritesheetPath = format === 'png' ? 'spritesheet.png' as const : 'spritesheet.webp' as const;
   const manifest: PetPackageManifestV1 = {
     id: derivePetId(packageRoot),
     displayName: sanitizeDisplayName(raw.displayName),

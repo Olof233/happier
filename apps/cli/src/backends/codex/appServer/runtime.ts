@@ -82,6 +82,7 @@ import {
     type DisposableCodexAppServerClient,
     type CodexAppServerRequestOptions,
 } from './client/createCodexAppServerClient';
+import { sanitizeCodexAppServerRpcDiagnosticString } from './client/codexAppServerRpcLogSanitizer';
 import {
     readCodexAppServerResumeRecoveryTimeoutMs,
     readCodexAppServerRpcTimeoutMs,
@@ -1071,6 +1072,8 @@ export function createCodexAppServerRuntime(params: Readonly<{
     session: RuntimeSession;
     transcriptSession?: StreamedTranscriptWriterSession;
     onThinkingChange: (thinking: boolean) => void;
+    /** Provider accepted a normal prompt turn (turn/start response), with its provider turn id when present. */
+    onProviderTurnAccepted?: (input: Readonly<{ providerTurnId: string | null }>) => void;
     permissionHandler?: PermissionHandlerSubset | null;
     getPermissionMode?: (() => PermissionMode) | null;
     permissionMode?: PermissionMode;
@@ -3937,15 +3940,24 @@ export function createCodexAppServerRuntime(params: Readonly<{
                             }, async () => {
                                 if (attachedClientGeneration !== clientLifecycleGeneration) return;
                                 if (!notificationMatchesPendingTurn(notificationParams)) return;
-                                // App-server `error` is diagnostic and can be followed by more
-                                // activity for the same native turn even when willRetry is false.
-                                // Only the provider's terminal turn notification can release the
-                                // active owner; otherwise a later prompt can start a split-brain
-                                // turn while Codex still considers this one active.
+                                const willRetry = readRecord(notificationParams)?.willRetry === true;
+                                if (willRetry) {
+                                    const payload = readCodexAppServerErrorPayload(notificationParams);
+                                    const diagnostic = payload ? formatCodexAppServerErrorPayloadMessage(payload) : null;
+                                    params.session.sendSessionEvent({
+                                        type: 'message',
+                                        message: diagnostic
+                                            ? sanitizeCodexAppServerRpcDiagnosticString(diagnostic)
+                                            : 'Codex is reconnecting',
+                                    });
+                                }
+
+                                // App-server can continue the same native turn after either value of
+                                // willRetry. Only its terminal notification releases the active turn.
                                 logger.debug('[codex-app-server] Awaiting terminal notification after provider error', {
                                     threadId: readThreadId(notificationParams),
                                     turnId: readProviderEventTurnId(notificationParams),
-                                    willRetry: readRecord(notificationParams)?.willRetry === true,
+                                    willRetry,
                                 });
                             })),
                         ).catch((error) => {
@@ -5194,6 +5206,11 @@ export function createCodexAppServerRuntime(params: Readonly<{
                     markPendingProviderPromptAccepted(pendingProviderPrompt, startedTurnId, {
                         retainUntilProviderUserMessageProjection: true,
                     });
+                    try {
+                        params.onProviderTurnAccepted?.({ providerTurnId: startedTurnId ?? null });
+                    } catch {
+                        // Observers must not alter provider turn lifecycle.
+                    }
                     // A native goal successor is a distinct provider turn, not an extension of
                     // this explicit prompt. The session loop preserves that successor through
                     // hasActiveProviderTurn(), which includes the atomic handoff barrier.

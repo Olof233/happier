@@ -605,9 +605,19 @@ const LocalPetSourceMetadataSchema = z
         daemonTarget: z.object({
             machineId: z.string().min(1).max(500),
             serverId: z.string().min(1).max(500),
-        }),
+        }).optional(),
+        desktopLocal: z.literal(true).optional(),
     })
-    .strip();
+    .strip()
+    .superRefine((value, ctx) => {
+        if (value.daemonTarget && value.desktopLocal) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Conflicting pet source target' });
+            return;
+        }
+        if (!value.daemonTarget && value.desktopLocal !== true) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Missing pet source target' });
+        }
+    });
 
 export function loadLocalPetSourcesBySourceKey(): Record<string, LocalPetSourceMetadata> {
     const mmkv = getPersistenceStorage();

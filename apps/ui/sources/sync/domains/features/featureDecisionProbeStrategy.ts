@@ -4,6 +4,7 @@ import { featureRequiresServerSnapshot } from '@happier-dev/protocol';
 
 import { getFeatureBuildPolicyDecision } from './featureBuildPolicy';
 import { resolveLocalFeaturePolicyEnabled, type FeatureLocalPolicySettings } from './featureLocalPolicy';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 export type FeatureDecisionSnapshotScopeKind = 'runtime' | 'spawn' | 'main_selection';
 
@@ -26,6 +27,14 @@ export function resolveFeatureDecisionSnapshotStrategy(params: Readonly<{
     scopeKind: FeatureDecisionSnapshotScopeKind;
     hasMainSelectionServerIds: boolean;
 }>): FeatureDecisionSnapshotStrategy {
+    if (isDesktopLocalMode()) {
+        return {
+            probesEnabled: false,
+            runtimeEnabled: false,
+            spawnEnabled: false,
+            mainSelectionEnabled: false,
+        };
+    }
     const probesEnabled = resolveFeatureDecisionProbesEnabled(params.featureId, params.settings);
     return {
         probesEnabled,

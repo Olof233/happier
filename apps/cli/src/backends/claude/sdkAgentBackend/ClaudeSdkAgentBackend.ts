@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto';
 
-import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId, StartSessionResult } from '@/agent/core/AgentBackend';
+import type { AgentBackend, AgentMessage, AgentMessageHandler, AgentPromptAcceptance, SessionId, StartSessionResult } from '@/agent/core/AgentBackend';
 import { PushableAsyncIterable } from '@/utils/PushableAsyncIterable';
 import { query } from '@/backends/claude/sdk/query';
 import type { CanCallToolCallback, SDKAssistantMessage, SDKMessage, SDKResultMessage, SDKSystemMessage } from '@/backends/claude/sdk/types';
 import { createSubprocessStderrAppender, type BoundedTextFileAppender } from '@/agent/runtime/subprocessArtifacts';
 import { emitCanonicalTurnDiffTool } from '@/agent/runtime/emitCanonicalTurnDiffTool';
 import { ensureClaudeJsRuntimeExecutable } from '@/backends/claude/utils/ensureClaudeJsRuntimeExecutable';
+import { getDefaultClaudeCodePath } from '../sdk/utils';
+import { prepareClaudeSubprocessEnv } from '../spawn/buildClaudeSubprocessEnv';
+import { buildClaudeEffortCliArgs } from '../utils/claudeEffort';
+import { probeClaudeInstalledRuntimeCapabilities, resolveClaudeHelpProbeTimeoutMs } from '../sessionControls/probeClaudeInstalledRuntimeCapabilities';
 import { ClaudeTurnChangeTracker } from '../utils/ClaudeTurnChangeTracker';
 import { isClaudeExplicitDiffToolInput } from '../utils/isClaudeExplicitDiffToolInput';
-import { createClaudeSdkResultError } from './failure';
+import { createClaudeSdkResultFailure } from './failure';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import {
@@ -25,12 +29,45 @@ import { hasClaudeQueuedUserTurns, isClaudeTaskNotificationResult, readClaudeRes
  * that turn launched have reported and Claude has run the turns it queued for their reports: that
  * last turn carries the real answer, so it stays part of this prompt's output.
  */
+type ClaudePromptAcceptanceWaiter = {
+  promise: Promise<AgentPromptAcceptance>;
+  resolve: (value: AgentPromptAcceptance) => void;
+  reject: (error: Error) => void;
+  settled: boolean;
+};
+
+function createClaudePromptAcceptanceWaiter(): ClaudePromptAcceptanceWaiter {
+  let resolve!: (value: AgentPromptAcceptance) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<AgentPromptAcceptance>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  const waiter: ClaudePromptAcceptanceWaiter = {
+    promise,
+    resolve: (value) => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      resolve(value);
+    },
+    reject: (error) => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      reject(error);
+    },
+    settled: false,
+  };
+  return waiter;
+}
+
 type PendingClaudeTurn = {
   uuid: string;
   answered: boolean;
   resolve: () => void;
   reject: (e: Error) => void;
   buffer: string[];
+  echoedRunId: string | null;
+  acceptanceWaiter: ClaudePromptAcceptanceWaiter | null;
 };
 
 export class ClaudeSdkAgentBackend implements AgentBackend {
@@ -70,6 +107,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     private readonly opts: Readonly<{
       cwd: string;
       modelId: string;
+      reasoningEffort?: string | null;
       permissionHandler: AcpPermissionHandler;
       settingsPath?: string;
       env?: NodeJS.ProcessEnv;
@@ -121,6 +159,28 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     return { sessionId: resolved ?? (resume as SessionId) };
   }
 
+  private resolveClaudeExecutablePath(): string | undefined {
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...this.env };
+    const overlayOverride = typeof this.env.HAPPIER_CLAUDE_PATH === 'string' && this.env.HAPPIER_CLAUDE_PATH.trim().length > 0;
+    const processOverride = typeof process.env.HAPPIER_CLAUDE_PATH === 'string' && process.env.HAPPIER_CLAUDE_PATH.trim().length > 0;
+    const localChatIsolation = this.env.HAPPIER_LOCAL_CHAT_NO_RUNTIME_DOWNLOAD === '1';
+    try {
+      return getDefaultClaudeCodePath(mergedEnv);
+    } catch (error) {
+      // Local chat overlays are authoritative: an invalid explicit path must fail closed rather than
+      // falling back to another installation. General execution-run isolation overlays historically
+      // defer to a process-level override, and unit boundaries without any Claude install can let
+      // the query transport resolve or report the missing executable itself.
+      if (!localChatIsolation && overlayOverride && processOverride) {
+        return getDefaultClaudeCodePath(process.env);
+      }
+      if (!overlayOverride && !processOverride) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
   private async startSessionInternal(params: Readonly<{ resume: string | null }>): Promise<void> {
     if (this.started) return;
     this.started = true;
@@ -136,12 +196,26 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       pid: null,
       label: 'claude-sdk',
     });
-    const runtimeExecutable = await ensureClaudeJsRuntimeExecutable();
+    const runtimeExecutable = await ensureClaudeJsRuntimeExecutable(undefined, {
+      allowManagedDownload: this.env.HAPPIER_LOCAL_CHAT_NO_RUNTIME_DOWNLOAD !== '1',
+    });
+    const effortArgs = buildClaudeEffortCliArgs({ modelId: model, effort: this.opts.reasoningEffort });
+    const pathToClaudeCodeExecutable = this.resolveClaudeExecutablePath();
+    const supportsEffort = pathToClaudeCodeExecutable && (await probeClaudeInstalledRuntimeCapabilities({
+      cwd: this.opts.cwd,
+      processEnv: prepareClaudeSubprocessEnv({
+        baseEnv: process.env,
+        envOverlay: { ...this.env, HAPPIER_CLAUDE_PATH: pathToClaudeCodeExecutable },
+      }),
+      timeoutMs: resolveClaudeHelpProbeTimeoutMs(),
+    })).supportsEffort;
     const q = query({
       prompt: this.promptStream,
       options: {
         cwd: this.opts.cwd,
         model: model ?? undefined,
+        pathToClaudeCodeExecutable,
+        extraArgs: ['--replay-user-messages', ...(supportsEffort ? effortArgs : [])],
         executable: runtimeExecutable,
         // Execution runs are noninteractive and their admitted permission mode is enforced by
         // canCallTool. Pin Claude's outer mode so an ambient bypass default cannot open a blocking
@@ -165,6 +239,30 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
   }
 
   async sendPrompt(sessionId: SessionId, prompt: string): Promise<void> {
+    await this.sendPromptInternal(sessionId, prompt, null);
+  }
+
+  async sendPromptWithAcceptance(sessionId: SessionId, prompt: string): Promise<AgentPromptAcceptance> {
+    const waiter = createClaudePromptAcceptanceWaiter();
+    // A synchronous throw (unknown session, disposed backend) or a background abort can reject
+    // this internal waiter before sendPromptInternal lets the caller await its promise. Mark it
+    // handled so that rejection never becomes an unhandled rejection; awaiting the original
+    // promise still propagates the failure to the caller.
+    void waiter.promise.catch(() => {});
+    try {
+      await this.sendPromptInternal(sessionId, prompt, waiter);
+      return await waiter.promise;
+    } catch (error) {
+      if (!waiter.settled) waiter.reject(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
+  }
+
+  private async sendPromptInternal(
+    sessionId: SessionId,
+    prompt: string,
+    acceptanceWaiter: ClaudePromptAcceptanceWaiter | null,
+  ): Promise<void> {
     if (!this.acceptedSessionIds.has(sessionId)) {
       throw new Error(`Unknown sessionId: ${sessionId}`);
     }
@@ -195,7 +293,15 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         });
 
         const uuid = randomUUID();
-        this.pendingTurn = { uuid, answered: false, resolve: completionResolve, reject: completionReject, buffer: [] };
+        this.pendingTurn = {
+          uuid,
+          answered: false,
+          resolve: completionResolve,
+          reject: completionReject,
+          buffer: [],
+          echoedRunId: null,
+          acceptanceWaiter,
+        };
         this.pendingTurnCompletion = completionPromise;
         this.turnChangeTracker.beginTurn();
 
@@ -214,6 +320,10 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         await completionPromise.catch(() => {});
       } catch (e: any) {
         const err = e instanceof Error ? e : new Error('Failed to enqueue prompt');
+        if (this.pendingTurn?.acceptanceWaiter === acceptanceWaiter && acceptanceWaiter && !acceptanceWaiter.settled) {
+          this.pendingTurn.acceptanceWaiter = null;
+          acceptanceWaiter.reject(err);
+        }
         startedReject(err);
         throw err;
       }
@@ -226,6 +336,23 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     } catch (e: any) {
       throw e instanceof Error ? e : new Error('Failed to send prompt');
     }
+  }
+
+  private settlePromptAcceptance(
+    turn: PendingClaudeTurn | null,
+    value: AgentPromptAcceptance,
+  ): void {
+    const waiter = turn?.acceptanceWaiter;
+    if (!turn || !waiter) return;
+    turn.acceptanceWaiter = null;
+    waiter.resolve(value);
+  }
+
+  private rejectPromptAcceptance(turn: PendingClaudeTurn | null, error: unknown): void {
+    const waiter = turn?.acceptanceWaiter;
+    if (!turn || !waiter) return;
+    turn.acceptanceWaiter = null;
+    waiter.reject(error instanceof Error ? error : new Error(String(error)));
   }
 
   async sendSteerPrompt(sessionId: SessionId, prompt: string): Promise<void> {
@@ -262,6 +389,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     if (hadPendingTurn) {
       this.ignoreNextNonSuccessResult = true;
       const pending = this.pendingTurn;
+      this.rejectPromptAcceptance(pending, new Error('Turn cancelled before provider acceptance'));
       this.pendingTurn = null;
       this.pendingTurnCompletion = null;
       this.turnChangeTracker.resetTurn();
@@ -310,6 +438,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     this.disposed = true;
     const pending = this.pendingTurn;
     if (pending) {
+      this.rejectPromptAcceptance(pending, new Error('Agent disposed'));
       this.pendingTurn = null;
       this.pendingTurnCompletion = null;
       this.suppressedExplicitDiffCallIds.clear();
@@ -353,6 +482,15 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
           cancelPendingRequest();
           throw new Error('Claude permission request cancelled');
         }
+        const pendingTurn = this.pendingTurn;
+        if (pendingTurn) {
+          const echoedRunId = pendingTurn.echoedRunId;
+          this.settlePromptAcceptance(pendingTurn, {
+            accepted: true,
+            runId: echoedRunId,
+            basis: echoedRunId ? 'provider_echo' : 'provider_progress',
+          });
+        }
         const result = await this.opts.permissionHandler.handleToolCall(toolUseId, toolName, input);
         if (result.decision === 'denied' || result.decision === 'abort') {
           return { behavior: 'deny', message: `Tool denied by execution-run policy: ${toolName}`, interrupt: result.decision === 'abort' };
@@ -378,6 +516,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
 
       const pending = this.pendingTurn;
       if (pending) {
+        this.rejectPromptAcceptance(pending, fatal);
         this.pendingTurn = null;
         this.pendingTurnCompletion = null;
         this.turnChangeTracker.resetTurn();
@@ -518,8 +657,20 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     }
 
     if (type === 'user') {
-      // Tool results are emitted as user-content blocks in the Claude SDK stream.
       const user = msg as any;
+      const pendingForEcho = this.pendingTurn;
+      if (
+        pendingForEcho
+        && (user as { isSynthetic?: unknown }).isSynthetic !== true
+        && (user as { parent_tool_use_id?: unknown }).parent_tool_use_id == null
+        && typeof user.uuid === 'string'
+        && user.uuid === pendingForEcho.uuid
+      ) {
+        // A replay echo only proves the CLI read stdin. Keep waiting for model progress or a
+        // result so a provider-side 429/transport failure before the turn is not committed.
+        pendingForEcho.echoedRunId = pendingForEcho.uuid;
+      }
+      // Tool results are emitted as user-content blocks in the Claude SDK stream.
       const content = user?.message?.content;
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -548,6 +699,20 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
 
     if (type === 'assistant') {
       const assistant = msg as SDKAssistantMessage;
+      const assistantModel = (assistant.message as { model?: unknown }).model;
+      if (assistantModel === '<synthetic>') {
+        // CLI-synthesized API error messages are not provider turn progress.
+        return;
+      }
+      const pendingForProgress = this.pendingTurn;
+      if (pendingForProgress && (assistant as { parent_tool_use_id?: unknown }).parent_tool_use_id == null) {
+        const echoedRunId = pendingForProgress.echoedRunId;
+        this.settlePromptAcceptance(pendingForProgress, {
+          accepted: true,
+          runId: echoedRunId,
+          basis: echoedRunId ? 'provider_echo' : 'provider_progress',
+        });
+      }
       // Tool calls are emitted as assistant-content blocks in the Claude SDK stream.
       const assistantContent = assistant?.message?.content;
       if (Array.isArray(assistantContent)) {
@@ -603,8 +768,14 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       const namesPending = pending !== null && answeredUuids.includes(pending.uuid);
       const answersPending = pending !== null && !pending.answered
         && (namesPending || (answeredUuids.length === 0 && !isClaudeTaskNotificationResult(result)));
-
-      if (result.subtype === 'success') {
+      if (result.subtype === 'success' && !result.is_error) {
+        if (pending) {
+          this.settlePromptAcceptance(pending, {
+            accepted: true,
+            runId: namesPending ? pending.uuid : pending.echoedRunId,
+            basis: 'provider_ack',
+          });
+        }
         if (answersPending) pending.answered = true;
         this.settlePendingTurnIfAnswerComplete();
         this.emitIdleIfProviderBackgroundWorkComplete();
@@ -616,6 +787,10 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         this.ignoreNextNonSuccessResult = false;
         if (!namesPending) return;
       }
+      const { error, detail } = createClaudeSdkResultFailure(result);
+      if (pending) {
+        this.rejectPromptAcceptance(pending, error);
+      }
       // A failure in the turn answering this prompt, or in a turn Claude ran on its own while this
       // prompt waited for its background work, ends the prompt: that turn would carry the answer.
       if (pending && (answersPending || pending.answered)) {
@@ -623,9 +798,9 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         this.pendingTurnCompletion = null;
         this.turnChangeTracker.resetTurn();
         this.suppressedExplicitDiffCallIds.clear();
-        pending.reject(createClaudeSdkResultError(result));
+        pending.reject(error);
       }
-      this.emit({ type: 'status', status: 'error', detail: String(result.subtype) });
+      this.emit({ type: 'status', status: 'error', detail });
       return;
     }
   }

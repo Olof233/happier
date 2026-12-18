@@ -69,6 +69,7 @@ describe('localSettingsParse', () => {
         expect(parsed.activityBadgeShowFriendRequestsInboxCount).toBe(true);
         expect(parsed.activityBadgeShowDesktopNonNumericDot).toBe(true);
         expect(parsed.localNotificationsEnabled).toBe(true);
+        expect(parsed.desktopLocalNotificationsEnabled).toBe(false);
         expect(parsed.localNotificationsShowReady).toBe(true);
         expect(parsed.localNotificationsShowReadyMessageText).toBe(true);
         expect(parsed.localNotificationsShowRequestMessageText).toBe(true);
@@ -379,6 +380,22 @@ describe('localSettingsParse', () => {
         expect(localSettingsParse({ sessionListFocusedFolderV1: { ...focusedFolder, folderId: '' } }).sessionListFocusedFolderV1).toBeNull();
     });
 
+    it('derives desktop pet pixel width from legacy scale preferences and keeps explicit widths', () => {
+        expect(localSettingsParse(null).petsCompanionWidthPx).toBe(92);
+        expect(localSettingsParse({ petsCompanionSizeScale: 1.5 }).petsCompanionWidthPx).toBe(138);
+        expect(localSettingsParse({ petsCompanionSizeScale: 0.75 }).petsCompanionWidthPx).toBe(80);
+        expect(localSettingsParse({ petsCompanionWidthPx: 224, petsCompanionSizeScale: 1 }).petsCompanionWidthPx).toBe(224);
+        expect(localSettingsParse({ petsCompanionWidthPx: 999 }).petsCompanionWidthPx).toBe(224);
+
+        const fromScaleDelta = applyLocalSettings(localSettingsDefaults, { petsCompanionSizeScale: 1.25 });
+        expect(fromScaleDelta.petsCompanionWidthPx).toBe(115);
+        const fromWidthDelta = applyLocalSettings(localSettingsDefaults, {
+            petsCompanionWidthPx: 224,
+            petsCompanionSizeScale: 1.5,
+        });
+        expect(fromWidthDelta.petsCompanionWidthPx).toBe(224);
+    });
+
     it('drops the deprecated persisted editor focus mode flag while parsing and applying settings', () => {
         const parsed = localSettingsParse({ editorFocusModeEnabled: true });
         expect(parsed).not.toHaveProperty('editorFocusModeEnabled');
@@ -386,6 +403,26 @@ describe('localSettingsParse', () => {
         const staleDelta: Record<'editorFocusModeEnabled', boolean> = { editorFocusModeEnabled: true };
         const applied = applyLocalSettings(localSettingsDefaults, staleDelta);
         expect(applied).not.toHaveProperty('editorFocusModeEnabled');
+    });
+
+    it('persists the external-session pet pin device-locally and degrades malformed pins to null', () => {
+        expect(localSettingsParse(null).petsExternalSourcePinnedSession).toBeNull();
+        expect(localSettingsParse({}).petsExternalSourcePinnedSession).toBeNull();
+        const parsed = localSettingsParse({
+            petsExternalSourcePinnedSession: { sourceId: 'codex', sessionId: 'native-1' },
+            themePreference: 'dark',
+        });
+        expect(parsed.petsExternalSourcePinnedSession).toEqual({ sourceId: 'codex', sessionId: 'native-1' });
+        expect(parsed.themePreference).toBe('dark');
+        const malformed = localSettingsParse({
+            petsExternalSourcePinnedSession: { sourceId: 'codex', sessionId: 'native-1', body: 'PRIVATE' },
+            themePreference: 'dark',
+        });
+        expect(malformed.petsExternalSourcePinnedSession).toBeNull();
+        expect(malformed.themePreference).toBe('dark');
+        const applied = applyLocalSettings(parsed, { petsExternalSourcePinnedSession: null });
+        expect(applied.petsExternalSourcePinnedSession).toBeNull();
+        expect(applied.themePreference).toBe('dark');
     });
 
     it('preserves unknown local settings while continuing to strip deprecated keys', () => {

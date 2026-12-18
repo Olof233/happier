@@ -11,13 +11,17 @@ import { t } from '@/text';
 import type { PetEnabledOverride } from './types';
 import { isPetEnabledOverride } from './helpers';
 import { PetCompanionSizeSlider } from './PetCompanionSizeSlider';
+import { PetCompanionWidthSlider } from './PetCompanionWidthSlider';
 import { Icon } from '@/components/ui/icons/Icon';
 
 type PetsAccountSettingsSectionProps = Readonly<{
     companionSizeScale: number;
+    desktopPetWidthPx?: number;
+    showCompanionSizeScale?: boolean;
     deviceOverrideOpen: boolean;
     onDeviceOverrideOpenChange: (open: boolean) => void;
     onCompanionSizeScaleChange: (value: number) => void;
+    onDesktopPetWidthChange?: (value: number) => void;
     onPetsEnabledChange: (enabled: boolean) => void;
     onPetsEnabledOverrideChange: (override: PetEnabledOverride) => void;
     overrideItems: DropdownMenuItem[];
@@ -63,10 +67,17 @@ export function PetsAccountSettingsSection(props: PetsAccountSettingsSectionProp
                     rowKind="item"
                 />
             </View>
-            <PetCompanionSizeSlider
-                value={props.companionSizeScale}
-                onValueChange={props.onCompanionSizeScaleChange}
-            />
+            {props.showCompanionSizeScale !== false && props.desktopPetWidthPx === undefined ? (
+                <PetCompanionSizeSlider
+                    value={props.companionSizeScale}
+                    onValueChange={props.onCompanionSizeScaleChange}
+                />
+            ) : (
+                <PetCompanionWidthSlider
+                    value={props.desktopPetWidthPx ?? 92}
+                    onValueChange={props.onDesktopPetWidthChange ?? props.onCompanionSizeScaleChange}
+                />
+            )}
         </ItemGroup>
     );
 }

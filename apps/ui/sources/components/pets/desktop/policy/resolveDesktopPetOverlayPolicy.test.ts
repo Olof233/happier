@@ -115,4 +115,39 @@ describe('resolveDesktopPetOverlayPolicy', () => {
 
         expect(policy.visibilityMode).toBe('attentionOrActive');
     });
+
+    it('defaults the fully-local desktop overlay to enabled, non-topmost, and always visible even with legacy inherit values', () => {
+        const policy = resolveDesktopPetOverlayPolicy({
+            accountSettings: {
+                petsEnabled: false,
+                petsDesktopOverlayDefaultEnabled: false,
+                petsDesktopOverlayDefaultVisibilityMode: 'alwaysWhenEnabled',
+            },
+            localSettings: {
+                petsEnabledOverride: 'inherit',
+                desktopPetOverlayEnabledOverride: 'inherit',
+                desktopPetOverlayVisibilityModeOverride: 'inherit',
+            },
+            desktopLocal: true,
+        });
+
+        expect(policy).toEqual({
+            enabled: true,
+            visibilityMode: 'alwaysWhenEnabled',
+            alwaysOnTop: false,
+            inputLocked: false,
+            anchor: 'bottomRight',
+        });
+    });
+
+    it('preserves an explicit desktop-local disabled opt-out for pets or the overlay', () => {
+        expect(resolveDesktopPetOverlayPolicy({
+            localSettings: { petsEnabledOverride: 'disabled', desktopPetOverlayEnabledOverride: 'inherit' },
+            desktopLocal: true,
+        }).enabled).toBe(false);
+        expect(resolveDesktopPetOverlayPolicy({
+            localSettings: { petsEnabledOverride: 'inherit', desktopPetOverlayEnabledOverride: 'disabled' },
+            desktopLocal: true,
+        }).enabled).toBe(false);
+    });
 });

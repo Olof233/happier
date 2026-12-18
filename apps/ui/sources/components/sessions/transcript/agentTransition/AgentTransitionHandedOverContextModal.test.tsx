@@ -298,6 +298,59 @@ describe('Agent transition handed-over context card', () => {
         expect(text).not.toContain('<workspace_facts>');
     });
 
+    it('forwards recorded work state and renders tasks, decisions and workspace facts as sections', async () => {
+        previewMock.preview.mockClear();
+        previewMock.preview.mockResolvedValueOnce({
+            status: 'answered',
+            preview: {
+                type: 'rebuilt',
+                protocolVersion: 1,
+                briefText: [
+                    '<handoff_context>',
+                    '- Decision [user, confirmed]: Keep it local',
+                    '- Next step [user]: Run tests',
+                    '</handoff_context>',
+                    '<workspace_facts>',
+                    '- Untracked (1): new.txt',
+                    '</workspace_facts>',
+                    '<work_state>',
+                    '- [active] task: Finish parser',
+                    '</work_state>',
+                ].join('\n'),
+            },
+        });
+        const workState = {
+            v: 1 as const,
+            backendId: 'claude',
+            updatedAt: 1,
+            items: [{
+                id: 'task-1',
+                kind: 'task' as const,
+                origin: 'vendor' as const,
+                status: 'active' as const,
+                title: 'Finish parser',
+                updatedAt: 1,
+            }],
+        };
+        const screen = await renderScreen(
+            <AgentTransitionHandedOverContextModal
+                {...BASE}
+                workState={workState}
+                sourceCutoffSeqInclusive={7}
+            />,
+        );
+        await flushHookEffects();
+        expect(previewMock.preview).toHaveBeenCalledWith(expect.objectContaining({ workState }));
+        const text = renderedText(screen.findByTestId('agent-transition-handed-over-brief')).join('\u0000');
+        expect(text).toContain('Handoff context');
+        expect(text).toContain('Decision [user, confirmed]: Keep it local');
+        expect(text).toContain('Next step [user]: Run tests');
+        expect(text).toContain('Workspace facts');
+        expect(text).toContain('Untracked (1): new.txt');
+        expect(text).toContain('Work state');
+        expect(text).toContain('[active] task: Finish parser');
+    });
+
     it('forwards the divider handoff context and workspace facts to the preview call', async () => {
         previewMock.preview.mockClear();
         previewMock.preview.mockResolvedValueOnce({

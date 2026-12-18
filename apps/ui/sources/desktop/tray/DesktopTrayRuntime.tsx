@@ -14,7 +14,14 @@ import { countActiveLocalAgentSessions, resolveVisibleSessionMachineId } from '@
 import { listThisComputerRelayRows } from '@/setup/thisComputerRelayRows';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { useApplySettings } from '@/sync/store/settingsWriters';
+import { useApplyLocalSettings } from '@/sync/store/settingsWriters';
 import { useDesktopLocalInspection } from '@/setup/useDesktopLocalInspection';
+import { useLocalSettings, useSettings } from '@/sync/domains/state/storage';
+import { resolveDesktopPetOverlayPolicy } from '@/components/pets/desktop/policy/resolveDesktopPetOverlayPolicy';
+import {
+    showDesktopPetFromTemporaryHide,
+    useDesktopPetTemporarilyHidden,
+} from '@/components/pets/desktop/visibility/desktopPetTemporaryVisibility';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, resolveServerProfileScopeId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
@@ -22,12 +29,13 @@ import { isTauriDesktop, listenTauriEvent } from '@/utils/platform/tauri';
 import { useSharedUpdatesSummary } from '@/updates/useUpdatesSummary';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { applyTauriTrayState, type DesktopTrayDestination } from './applyTauriTrayState';
-import { buildDesktopTrayState } from './buildDesktopTrayState';
+import { applyLocalTauriTrayState, applyTauriTrayState, type DesktopTrayDestination } from './applyTauriTrayState';
+import { buildDesktopTrayLabels, buildDesktopTrayState, type DesktopTrayState } from './buildDesktopTrayState';
 
 /** Emitted by the native tray router (`menu.rs`). */
 const DESKTOP_OPEN_UPDATES_REQUESTED_EVENT = 'desktop_open_updates_requested';
 const DESKTOP_OPEN_SETTINGS_REQUESTED_EVENT = 'desktop_open_settings_requested';
+const DESKTOP_TOGGLE_DESKTOP_PET_REQUESTED_EVENT = 'desktop_toggle_desktop_pet_requested';
 /** Emitted by `menu_bar.rs` after a tray action changed this computer's services. */
 const DESKTOP_BACKGROUND_SERVICES_CHANGED_EVENT = 'desktop_background_services_changed';
 /** Emitted by the native tray when it is pointed at or opened while this window exists (A12-03). */
@@ -74,6 +82,60 @@ function useTauriEvent(event: string, onEvent: (payload: unknown) => void): void
             unlisten?.();
         };
     }, [event, onEvent]);
+}
+
+function LocalDesktopTrayRuntime(): React.ReactElement | null {
+    const router = useRouter();
+    const settings = useSettings();
+    const localSettings = useLocalSettings();
+    const applyLocalSettings = useApplyLocalSettings();
+    const policy = React.useMemo(
+        () => resolveDesktopPetOverlayPolicy({ accountSettings: settings, localSettings, desktopLocal: true }),
+        [localSettings, settings],
+    );
+    const temporarilyHidden = useDesktopPetTemporarilyHidden();
+    const petVisible = policy.enabled && !temporarilyHidden;
+    const trayState = React.useMemo(() => ({
+        labels: buildDesktopTrayLabels(t),
+        petVisible,
+    }), [petVisible]);
+
+    React.useEffect(() => {
+        fireAndForget(applyLocalTauriTrayState(trayState).then((destination) => {
+            if (destination === 'settings') router.push(SETTINGS_ROUTE);
+        }), {
+            tag: 'DesktopTrayRuntime.applyLocalTauriTrayState',
+        });
+    }, [router, trayState]);
+
+    React.useEffect(() => {
+        const togglePet = () => {
+            if (temporarilyHidden) {
+                showDesktopPetFromTemporaryHide();
+                return;
+            }
+            const next = !policy.enabled;
+            applyLocalSettings({
+                petsEnabledOverride: next ? 'enabled' : 'disabled',
+                desktopPetOverlayEnabledOverride: next ? 'enabled' : 'disabled',
+            });
+        };
+        let dispose: (() => void) | null = null;
+        let cancelled = false;
+        void listenTauriEvent<unknown>(DESKTOP_TOGGLE_DESKTOP_PET_REQUESTED_EVENT, togglePet).then((stop) => {
+            if (cancelled) stop();
+            else dispose = stop;
+        }).catch(() => {});
+        return () => {
+            cancelled = true;
+            dispose?.();
+        };
+    }, [applyLocalSettings, policy.enabled, temporarilyHidden]);
+
+    const openSettings = React.useCallback(() => router.push(SETTINGS_ROUTE), [router]);
+    useTauriEvent(DESKTOP_OPEN_SETTINGS_REQUESTED_EVENT, openSettings);
+
+    return null;
 }
 
 function TauriDesktopTrayRuntime(): React.ReactElement | null {
@@ -183,7 +245,7 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     return null;
 }
 
-export function DesktopTrayRuntime(): React.ReactElement | null {
+export function DesktopTrayRuntime(props: Readonly<{ localMode?: boolean }> = {}): React.ReactElement | null {
     if (!isTauriDesktop()) return null;
-    return <TauriDesktopTrayRuntime />;
+    return props.localMode ? <LocalDesktopTrayRuntime /> : <TauriDesktopTrayRuntime />;
 }

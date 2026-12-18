@@ -84,12 +84,17 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({
+vi.mock('@/auth/context/AuthContext', () => {
+    const auth = {
         isAuthenticated: true,
         refreshFromActiveServer: vi.fn(),
-    }),
-}));
+    };
+    return {
+        useAuth: () => auth,
+        useOptionalAuth: () => auth,
+        getCurrentAuth: () => auth,
+    };
+});
 
 vi.mock('@/auth/routing/authRouting', () => ({
     isPublicRouteForUnauthenticated: () => false,
@@ -101,6 +106,8 @@ vi.mock('@/hooks/server/useFriendsIdentityReadiness', () => ({
 
 vi.mock('@/sync/domains/server/serverProfiles', () => ({
     getActiveServerUrl: () => null,
+    getActiveServerSnapshot: () => ({ serverId: '', serverUrl: '', generation: 0 }),
+    subscribeActiveServer: () => () => {},
     getTabActiveServerId: () => null,
 }));
 

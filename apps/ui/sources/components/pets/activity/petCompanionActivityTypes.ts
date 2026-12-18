@@ -21,6 +21,12 @@ export type PetCompanionSessionSignals = Readonly<{
     pendingMessageCount: number;
 }>;
 
+export type PetCompanionMergedExternalReadTarget = Readonly<{
+    sourceId: string;
+    sessionId: string;
+    runId?: string;
+}>;
+
 export type PetCompanionTrayItem = Readonly<{
     id: string;
     dismissKey: string;
@@ -37,18 +43,24 @@ export type PetCompanionTrayItem = Readonly<{
         quickReply: boolean;
     }>;
     /** Where the displayed task comes from. Managed tasks remain authoritative. */
-    origin?: 'managed' | 'external';
+    origin?: 'managed' | 'local' | 'external';
     machineId?: string | null;
     sourceId?: string | null;
+    /** Provider/adapter identity used for cross-source deduplication (managed and external). */
+    sourceAdapter?: string | null;
     sourceName?: string | null;
     nativeSessionId?: string | null;
     runId?: string | null;
+    /** Local chat run round represented by this capsule, used to bind read acknowledgement. */
+    runSequence?: number;
     /** Validated #RRGGBB source color for external capsules. */
     sourceColor?: string | null;
     /** Completed/finished result that has not been read yet (green dot). */
     unread?: boolean;
     /** Waiting for approval/action (amber marker). */
     waiting?: boolean;
+    /** External source sessions shadowed by this managed capsule, for read acknowledgement on open. */
+    mergedExternalReadTargets?: readonly PetCompanionMergedExternalReadTarget[];
 }>;
 
 export type PetCompanionActivityModel = Readonly<{

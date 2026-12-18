@@ -1,4 +1,5 @@
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { resolveManagedExternalIdentity } from '@/sync/domains/session/identity/managedExternalIdentity';
 import {
     deriveSessionRuntimePresentationState,
     readFreshInProgressRuntimeSignalTimestamps,
@@ -232,12 +233,28 @@ function createDismissKey(candidate: SessionActivityCandidate): string {
     ].join(':');
 }
 
+function readManagedExternalIdentity(session: PetCompanionActivitySession) {
+    const identity = resolveManagedExternalIdentity({
+        metadata: session.metadata,
+        latestTurnId: 'latestTurnId' in session ? session.latestTurnId : null,
+        sessionTurns: 'sessionTurns' in session ? session.sessionTurns : null,
+    });
+    return {
+        machineId: identity.machineId,
+        sourceId: identity.sourceAdapter,
+        sourceAdapter: identity.sourceAdapter,
+        nativeSessionId: identity.nativeSessionId,
+        runId: identity.providerTurnId,
+    };
+}
+
 function createTrayItem(
     candidate: SessionActivityCandidate,
     signals: PetCompanionSessionSignals | undefined,
 ): PetCompanionTrayItem {
     const dismissKey = createDismissKey(candidate);
     const isLiveActivity = candidate.status === 'running' || candidate.expiresAtMs === null;
+    const externalIdentity = readManagedExternalIdentity(candidate.session);
     return {
         id: dismissKey,
         dismissKey,
@@ -255,6 +272,12 @@ function createTrayItem(
             dismiss: true,
             quickReply: true,
         },
+        origin: 'managed',
+        machineId: externalIdentity.machineId,
+        sourceId: externalIdentity.sourceId,
+        sourceAdapter: externalIdentity.sourceId,
+        nativeSessionId: externalIdentity.nativeSessionId,
+        runId: externalIdentity.runId,
     };
 }
 

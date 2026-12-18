@@ -9,6 +9,7 @@ import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBu
 import { readWebRuntimeConfigString } from '@/sync/runtime/webRuntimeConfig';
 import { loadActiveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { redactSentryTelemetry } from '@/utils/system/sentryTelemetryRedaction';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 declare global {
     // eslint-disable-next-line no-var
@@ -196,6 +197,7 @@ function applySentryRuntimeContext(): void {
 }
 
 export function initializeSentryOnce(): void {
+    if (isDesktopLocalMode()) return;
     if (globalThis.__HAPPIER_SENTRY_INIT__) return;
     if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return;
     if (resolveCrashReportsOptOut()) return;
@@ -270,6 +272,7 @@ export function applyCrashReportsOptOut(optOut: boolean): void {
 }
 
 export function wrapWithSentryIfEnabled<T extends ComponentType<any>>(Component: T): T {
+    if (isDesktopLocalMode()) return Component;
     if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return Component;
     if (resolveCrashReportsOptOut()) return Component;
     if (!resolveSentryEnv()) return Component;
@@ -286,6 +289,7 @@ export function captureExceptionIfEnabled(
         extra?: Record<string, unknown>;
     }>,
 ): void {
+    if (isDesktopLocalMode()) return;
     if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return;
     if (resolveCrashReportsOptOut()) return;
     if (!resolveSentryEnv()) return;
@@ -300,6 +304,7 @@ export function captureExceptionIfEnabled(
 }
 
 export function addBreadcrumbIfEnabled(breadcrumb: Parameters<typeof Sentry.addBreadcrumb>[0]): void {
+    if (isDesktopLocalMode()) return;
     if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return;
     if (resolveCrashReportsOptOut()) return;
     if (!resolveSentryEnv()) return;

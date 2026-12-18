@@ -1,20 +1,7 @@
-//! Desktop menus and the single router for every menu command.
+//! Local desktop menus and the single router for every menu command.
 //!
-//! Two menus can issue the same app commands — the tray menu on every desktop platform, and the
-//! macOS app menu — so the id → action decision lives here once rather than in each menu's own
-//! handler. muda delivers every `MenuEvent` to one global channel, so this is registered once at
-//! the app level ([`tauri::Builder::on_menu_event`]) and never per menu: registering it twice would
-//! call `app.exit(0)` twice for one Quit, and the second exit finds the shutdown handoff already
-//! used and quits without waiting for it.
-//!
-//! macOS needs its own app menu because tauri's default one ends in muda's *predefined* Quit, whose
-//! native action is `terminate:`. That bypasses `RunEvent::ExitRequested` entirely — it emits no
-//! menu event and offers no `prevent_exit` — so the quit handoff in [`crate::shutdown`] could never
-//! run. Everything below mirrors `tauri::menu::Menu::default` item for item, except that Quit is our
-//! own item routed through [`handle_menu_event`] to `app.exit(0)`.
-//!
-//! Dock → Quit, OS logout, OS shutdown and force quit still terminate the app without reaching
-//! `ExitRequested`; `crate::shutdown` documents that as leaving the daemon exactly where it was.
+//! The local tray and macOS app menu share these ids; muda delivers every event to one global
+//! channel. Only local actions are owned here: show/open, settings, pet visibility and quit.
 
 #[cfg(desktop)]
 use tauri::{menu::MenuEvent, AppHandle};
@@ -36,12 +23,12 @@ use ids::QUIT_APP_MENU_ID;
 #[cfg(desktop)]
 use ids::{resolve_desktop_menu_action, DesktopMenuAction};
 
-/// Tells the main webview to navigate to Settings › Updates; the webview owns routing.
-#[cfg(desktop)]
-pub const OPEN_UPDATES_REQUESTED_EVENT: &str = "desktop_open_updates_requested";
 /// Tells the main webview to navigate to Settings.
 #[cfg(desktop)]
 pub const OPEN_SETTINGS_REQUESTED_EVENT: &str = "desktop_open_settings_requested";
+/// Tells the main webview to toggle the local desktop pet visibility setting.
+#[cfg(desktop)]
+pub const TOGGLE_DESKTOP_PET_REQUESTED_EVENT: &str = "desktop_toggle_desktop_pet_requested";
 
 #[cfg(desktop)]
 pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
@@ -52,22 +39,11 @@ pub fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
         DesktopMenuAction::ShowMainWindow => {
             crate::window_chrome::request_show_main_window(app);
         }
-        DesktopMenuAction::OpenUpdates => crate::menu_bar::open_main_window_at(
-            app,
-            crate::menu_bar::MainWindowDestination::Updates,
-        ),
-        DesktopMenuAction::OpenSettings => crate::menu_bar::open_main_window_at(
-            app,
-            crate::menu_bar::MainWindowDestination::Settings,
-        ),
-        // Held once by `crate::shutdown` so the webview can honour the background-service
-        // preference before the app goes.
-        DesktopMenuAction::QuitApp => crate::menu_bar::quit(app),
-        DesktopMenuAction::StopServicesAndQuit => crate::menu_bar::stop_services_and_quit(app),
-        DesktopMenuAction::ToggleStartAtLogin => crate::menu_bar::toggle_start_at_login(app),
-        DesktopMenuAction::Service { action, relay_url } => {
-            crate::menu_bar::run_service_action(app, action, relay_url)
+        DesktopMenuAction::OpenSettings => {
+            crate::menu_bar::open_main_window_at(app, crate::menu_bar::MainWindowDestination::Settings)
         }
+        DesktopMenuAction::ToggleDesktopPet => crate::menu_bar::toggle_desktop_pet(app),
+        DesktopMenuAction::QuitApp => crate::menu_bar::quit(app),
     }
 }
 

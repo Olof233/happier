@@ -76,7 +76,7 @@ export function buildDevicePetTiles(params: BuildDevicePetTilesParams): DevicePe
             petId: pet.petId,
             title: pet.displayName,
             subtitle: t('settingsPets.detectedCodexPetsTileSubtitle'),
-            selected: false,
+            selected: pet.selected === true,
             source: pet.source,
             pet: null,
             actions: pet.actions,

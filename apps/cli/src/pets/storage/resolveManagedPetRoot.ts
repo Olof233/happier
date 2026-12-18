@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 
-import { configuration } from '@/configuration';
+import { resolveCliHappyHomeDir } from '@/utils/path/resolveCliHappyHomeDir';
 
-export function resolveManagedPetRoot(happyHomeDir: string = configuration.happyHomeDir): string {
+export function resolveManagedPetRoot(happyHomeDir: string = resolveCliHappyHomeDir(process.env)): string {
   return join(happyHomeDir, 'pets', 'imports');
 }

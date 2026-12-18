@@ -52,6 +52,10 @@ export const styles = StyleSheet.create({
         elevation: 0,
         shadowOpacity: 0,
     } satisfies ViewStyle,
+    itemStacked: {
+        height: 56,
+        paddingVertical: 8,
+    } satisfies ViewStyle,
     itemSurface: {
         position: 'absolute',
         top: 0,
@@ -61,6 +65,24 @@ export const styles = StyleSheet.create({
         borderRadius: 14,
         borderWidth: 0,
         zIndex: 0,
+    } satisfies ViewStyle,
+    stack: {
+        width: DESKTOP_PET_OVERLAY_TRAY_WIDTH,
+        position: 'relative',
+    } satisfies ViewStyle,
+    stackFront: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        zIndex: 3,
+    } satisfies ViewStyle,
+    stackBack: {
+        position: 'absolute',
+        height: 56,
+        borderRadius: 14,
+        overflow: 'hidden',
+        pointerEvents: 'none',
     } satisfies ViewStyle,
     itemReplyOpen: {
     } satisfies ViewStyle,

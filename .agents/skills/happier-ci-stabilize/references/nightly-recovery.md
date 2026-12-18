@@ -31,7 +31,7 @@ On resume, the resolver binds the preserved **candidate source SHA** from the or
 
 ## Resume invariants
 
-The resolver must prove the origin workflow/channel, terminal `happier-release-status` artifact, candidate source SHA, candidate version, and individual verification evidence. A resumed run still performs actor/source trust gates and exact artifact verification. Skipped build/sign jobs are expected evidence of reuse, not missing coverage.
+The resolver verifies the origin workflow and channel, the `cli-release-operation-dev` checkpoint, and the exact candidate source and verification evidence. Historical runs supply their original status artifact and job evidence. A resumed run still performs actor/source trust gates and exact artifact verification. Skipped build/sign jobs show candidate reuse.
 
 A control-only fix may change workflow/test code while reusing immutable candidates only when the workflow explicitly separates trusted current control bytes from the preserved candidate source. Never execute a new control flag using an old candidate checkout that cannot support it.
 
@@ -41,26 +41,10 @@ Keep using that original run ID for later control-fixed retries. A resumed run r
 
 ### Desktop-only public dev recovery
 
-When the other published surfaces already match the admitted candidate and only desktop needs publication recovery, an explicitly authorized **public dev** operation may dispatch the existing `build-tauri.yml` instead of repeating the whole nightly. This is not a preview/stable or private-conductor bypass. A product/runtime defect, changed source, or invalid candidate requires a fresh candidate, even if finalization previously succeeded.
-
-Before dispatch, bind the intended repository/release line, the reviewed control SHA currently at `dev`, and the exact original candidate source SHA. Select the terminal **original candidate-producing nightly** as `DESKTOP_ORIGIN_RUN_ID`, not a resumed nightly or a standalone desktop run. Check its admitted artifacts, original desktop version/run number, and exact `release_message`. Confirm no scheduled nightly, manual recovery, or other operation has active or pending desktop publication for this channel. An unrelated side lane may still be running once that run's desktop publication branch is terminal; separate workflow concurrency groups do not establish publisher exclusion.
-
-With `CANDIDATE_SOURCE_SHA` bound to that source and `CANDIDATE_RELEASE_MESSAGE_FILE` containing the original approved message unchanged, the supported dispatch shape is:
-
-```bash
-yarn ghops workflow run build-tauri.yml \
-  --repo happier-dev/happier \
-  --ref dev \
-  -f environment=dev \
-  -f source_ref="$CANDIDATE_SOURCE_SHA" \
-  -f publish_release=true \
-  -f resume_run_id="$DESKTOP_ORIGIN_RUN_ID" \
-  -F release_message=@"$CANDIDATE_RELEASE_MESSAGE_FILE"
-```
-
-Use the authorized bot transport; the example grants no dispatch permission. `--ref dev` selects control, not candidate source: bind the created run ID and verify its `headSha` equals the reviewed control SHA. The resolver supplies the original `desktop_run_number`; verify the resolved build version is unchanged rather than using the recovery run number or `retry_version`. Admitted platforms skip unsigned builds, but every finalizer still runs before desktop publication.
-
-Close only after terminal desktop publication and verification of the desktop release/updater assets and `ui-desktop-dev` source identity. Skipped builds or green finalizers alone are not publication proof. Separately inspect the parent nightly's **Verify promoted nightly references** job and `happier-release-status`: standalone success does not turn the parent green or repair a mobile/TestFlight failure. If that verifier failed only because desktop references were missing and its other prerequisites remain valid, an authorized job-scoped retry may use its `databaseId` from `yarn ghops run view <parent-run-id> --json jobs` with `yarn ghops run rerun <parent-run-id> --job <job-database-id>`; inspect the resulting attempt/status rather than assuming it repairs the parent. Avoid a broad failed-job rerun that repeats unrelated publication work.
+Resume the original nightly through the unified release operation and select the
+failed desktop nodes. Bind the run to the original candidate source SHA and
+its exact CI proof. Check the coordinator status and the desktop updater assets
+at the `ui-desktop-dev` rolling reference after completion.
 
 ## Monitoring
 
@@ -88,8 +72,8 @@ For a nightly, verify all applicable evidence:
 - required release-validation suites;
 - rolling promotions;
 - desktop/mobile/Docker jobs requested by the profile;
-- `Verify promoted nightly references`;
-- `happier-release-status` with complete/success/verified required surfaces and terminal `published`;
+- `terminal:verify` in the coordinator summary and `cli-release-operation-dev` checkpoint;
+- `happier-release-status-dev` for the public verdict and `cli-release-operation-dev` for full node results. An idle nightly reports its CI or already-current decision in the public artifact;
 - immutable and rolling tags resolving to the expected source SHA.
 
 Report best-effort side-lane failure separately even when the workflow is terminal-green.

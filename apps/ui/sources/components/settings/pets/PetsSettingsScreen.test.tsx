@@ -25,6 +25,7 @@ import {
     standardCleanup,
     type RenderScreenResult,
 } from '@/dev/testkit';
+import { resetDesktopLocalPetDiscoveryStateForTests } from '@/components/pets/source/desktopLocalPetDiscovery';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,6 +39,7 @@ const tauriDesktopState = vi.hoisted(() => ({
 }));
 type TestPetsSelectedPetOverride =
     | { kind: 'inherit' }
+    | { kind: 'builtIn'; petId: string }
     | { kind: 'detectedCodexHome'; sourceKey: string }
     | { kind: 'happierManagedLocal'; sourceKey: string };
 const defaultAnimationSpeeds = {
@@ -53,8 +55,11 @@ const defaultAnimationSpeeds = {
 };
 const localSettingsState = vi.hoisted(() => ({
     petsDetectCodexPets: true,
+    petsEnabledOverride: 'inherit' as 'inherit' | 'enabled' | 'disabled',
+    desktopPetOverlayEnabledOverride: 'inherit' as 'inherit' | 'enabled' | 'disabled',
     petsSelectedPetOverride: { kind: 'inherit' } as TestPetsSelectedPetOverride,
     petsCompanionSizeScale: 1,
+    petsCompanionWidthPx: 92,
     petsAnimationSpeeds: { idle: 1, 'running-right': 1, 'running-left': 1, waving: 1, jumping: 1, failed: 1, waiting: 1, running: 1, review: 1 },
     desktopPetOverlayCapsuleOpacity: 0.65,
 }));
@@ -65,6 +70,9 @@ const accountSettingsState = vi.hoisted(() => ({
 const applySettingsSpy = vi.hoisted(() => vi.fn());
 const applyLocalSettingsSpy = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
+const localRpcMock = vi.hoisted(() => vi.fn<(method: string, payload?: unknown) => Promise<unknown>>(async (method) => {
+    throw new Error(`Unexpected local RPC method ${method}`);
+}));
 const resetDesktopPetOverlayPositionMock = vi.hoisted(() => vi.fn(async () => {}));
 const pickDesktopPetDirectoryMock = vi.hoisted(() => vi.fn(async (): Promise<string | null> => null));
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
@@ -252,15 +260,28 @@ vi.mock('@/sync/http/client', () => ({
 }));
 
 vi.mock('@/components/pets/source/useSelectedPetPackage', () => ({
-    useSelectedPetPackage: () => ({
-        enabled: true,
-        source: { kind: 'builtIn', petId: 'blink' },
-        fallback: null,
-    }),
+    useSelectedPetPackage: () => {
+        const enabled = tauriDesktopState.current
+            ? localSettingsState.petsEnabledOverride !== 'disabled'
+            : localSettingsState.petsEnabledOverride === 'enabled'
+                ? true
+                : localSettingsState.petsEnabledOverride === 'disabled'
+                    ? false
+                    : accountSettingsState.petsEnabled;
+        return {
+            enabled,
+            source: enabled ? { kind: 'builtIn', petId: 'blink' } : null,
+            fallback: enabled ? null : { reason: 'pet_disabled', shouldPersist: false },
+        };
+    },
 }));
 
 vi.mock('@/utils/platform/tauri', () => ({
     isTauriDesktop: () => tauriDesktopState.current,
+}));
+vi.mock('@/utils/platform/desktopLocalSourcePet', () => ({
+    isDesktopLocalSourcePetTarget: () => tauriDesktopState.current,
+    callDesktopLocalSourcePetRpc: localRpcMock,
 }));
 
 vi.mock('@/components/pets/desktop/bridge/desktopPetOverlayBridge', () => ({
@@ -325,13 +346,13 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
             }),
             useLocalSettings: () => ({
                 ...localSettingsDefaults,
-                petsEnabledOverride: 'inherit',
+                petsEnabledOverride: localSettingsState.petsEnabledOverride,
                 petsSelectedPetOverride: localSettingsState.petsSelectedPetOverride,
                 petsCompanionSizeScale: localSettingsState.petsCompanionSizeScale,
                 petsAnimationSpeeds: localSettingsState.petsAnimationSpeeds,
                 petsDetectCodexPets: localSettingsState.petsDetectCodexPets,
                 desktopPetOverlayCapsuleOpacity: localSettingsState.desktopPetOverlayCapsuleOpacity,
-                desktopPetOverlayEnabledOverride: 'inherit',
+                desktopPetOverlayEnabledOverride: localSettingsState.desktopPetOverlayEnabledOverride,
                 desktopPetOverlayVisibilityModeOverride: 'inherit',
                 desktopPetOverlayAnchor: 'bottomRight',
                 desktopPetOverlayOffset: { x: 0, y: 0 },
@@ -394,16 +415,24 @@ describe('PetsSettingsScreen', () => {
         featureState.companionEnabled = true;
         featureState.companionBlockedBy = 'server';
         featureState.syncEnabled = false;
-        tauriDesktopState.current = true;
+        tauriDesktopState.current = false;
         localSettingsState.petsDetectCodexPets = true;
+        localSettingsState.petsEnabledOverride = 'inherit';
+        localSettingsState.desktopPetOverlayEnabledOverride = 'inherit';
         localSettingsState.petsSelectedPetOverride = { kind: 'inherit' };
+        resetDesktopLocalPetDiscoveryStateForTests();
         localSettingsState.petsCompanionSizeScale = 1;
+        localSettingsState.petsCompanionWidthPx = 92;
         localSettingsState.petsAnimationSpeeds = { ...defaultAnimationSpeeds };
         localSettingsState.desktopPetOverlayCapsuleOpacity = 0.65;
         accountSettingsState.petsEnabled = false;
         applySettingsSpy.mockClear();
         applyLocalSettingsSpy.mockClear();
         machineRpcWithServerScopeMock.mockReset();
+        localRpcMock.mockReset();
+        localRpcMock.mockImplementation(async (method: string) => {
+            throw new Error(`Unexpected local RPC method ${method}`);
+        });
         pickDesktopPetDirectoryMock.mockReset();
         pickDesktopPetDirectoryMock.mockResolvedValue(null);
         serverFetchMock.mockClear();
@@ -423,6 +452,7 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('shows the current pet overview with distinct in-app and desktop switches', async () => {
+        tauriDesktopState.current = true;
         accountSettingsState.petsEnabled = true;
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
@@ -450,8 +480,10 @@ describe('PetsSettingsScreen', () => {
         expect(applyLocalSettingsSpy).toHaveBeenCalledWith({ desktopPetOverlayEnabledOverride: 'disabled' });
     });
 
-    it('shows hidden status and disables the desktop switch while pets are off', async () => {
+    it('shows hidden status and disables the desktop switch while pets are explicitly off in desktop-local mode', async () => {
+        tauriDesktopState.current = true;
         accountSettingsState.petsEnabled = false;
+        localSettingsState.petsEnabledOverride = 'disabled';
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
@@ -461,6 +493,30 @@ describe('PetsSettingsScreen', () => {
         expect(findSettingsItemByTestId(screen, 'settings-pets-overview-desktop-toggle')?.props.subtitle).toBe(
             'Show the companion first to enable the desktop overlay.',
         );
+    });
+
+    it('treats legacy inherited desktop-local off values as enabled and lets the user explicitly disable them', async () => {
+        tauriDesktopState.current = true;
+        accountSettingsState.petsEnabled = false;
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-overview-in-app-switch')?.props.value).toBe(true);
+        expect(screen.findByTestId('settings-pets-overview-desktop-switch')?.props.value).toBe(true);
+        expect(screen.findByTestId('settings-pets-overview-desktop-switch')?.props.disabled).toBe(false);
+    });
+
+    it('writes an explicit device-local built-in selection in desktop-local mode without account settings', async () => {
+        tauriDesktopState.current = true;
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-built-in-source-blink');
+
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsSelectedPetOverride: { kind: 'builtIn', petId: 'blink' },
+        });
+        expect(applySettingsSpy).not.toHaveBeenCalled();
     });
 
     it('shows local-only pet controls when companion is enabled and sync is unavailable', async () => {
@@ -543,6 +599,30 @@ describe('PetsSettingsScreen', () => {
         });
 
         expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsCompanionSizeScale: 1.5,
+        });
+    });
+
+    it('lets the local desktop edit the actual 80-224px pet width and keeps scale compatibility', async () => {
+        tauriDesktopState.current = true;
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-companion-size-slider-value')?.props.children).toBe('92 px');
+        const track = screen.findByTestId('settings-pets-companion-size-slider-track');
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onLayout', {
+                nativeEvent: { layout: { width: 200, height: 40, x: 0, y: 0 } },
+            });
+        });
+        await act(async () => {
+            invokeTestInstanceHandler(track, 'onResponderGrant', {
+                nativeEvent: { locationX: 200 },
+            });
+        });
+
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsCompanionWidthPx: 224,
             petsCompanionSizeScale: 1.5,
         });
     });
@@ -643,9 +723,15 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
+        expect(screen.findByTestId('settings-pets-related-sources')).toBeNull();
+        expect(screen.findByTestId('settings-pets-related-reminders')).toBeNull();
+        expect(screen.findByTestId('settings-pets-related-backups')).toBeNull();
+        expect(screen.findByTestId('settings-pets-related-diagnostics')).toBeNull();
+        expect(screen.findByTestId('settings-pets-related-legacy-migration')).toBeNull();
     });
 
     it('resets the native desktop pet overlay position from the reset row', async () => {
+        tauriDesktopState.current = true;
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
@@ -659,6 +745,7 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('adjusts desktop capsule opacity as a device-local overlay preference', async () => {
+        tauriDesktopState.current = true;
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
@@ -694,6 +781,7 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('lets desktop users choose attention-or-active overlay visibility for this device', async () => {
+        tauriDesktopState.current = true;
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
@@ -713,6 +801,48 @@ describe('PetsSettingsScreen', () => {
         expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
             desktopPetOverlayVisibilityModeOverride: 'attentionOrActive',
         });
+    });
+
+    it('keeps local pet discovery and previews out of account requests while pet sync is not selected', async () => {
+        tauriDesktopState.current = true;
+        featureState.companionEnabled = true;
+        featureState.syncEnabled = false;
+        machinesState.current = [];
+        activeServerSnapshotState.current = { serverId: '', serverUrl: '', generation: 1 };
+        localRpcMock.mockImplementation(async (method: string) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [detectedPet] };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
+                return {
+                    sourceKey: detectedPet.sourceKey,
+                    mediaType: 'image/webp',
+                    digest: detectedPet.digest,
+                    dataBase64: 'AQID',
+                    sizeBytes: 3,
+                };
+            }
+            throw new Error(`Unexpected local RPC method ${method}`);
+        });
+
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await flushHookEffects();
+
+        expect(localRpcMock).toHaveBeenCalledWith(PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES, expect.objectContaining({
+            includeDetectedCodexHomes: true,
+            includeUserCodexHome: true,
+            includeConnectedServiceCodexHomes: true,
+            includeManagedLocal: true,
+        }));
+        expect(serverFetchMock).not.toHaveBeenCalled();
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(screen.findByTestId('settings-pets-account-library-list')).toBeNull();
+        expect(screen.findByTestId('settings-pets-import-to-account')).toBeNull();
+        const persisted = JSON.stringify(localPetSourcesState.current);
+        expect(persisted).not.toContain('/Users/');
+        expect(persisted).not.toContain('dataBase64');
     });
 
     it('does not scan Codex pets until the user requests detection', async () => {
@@ -769,7 +899,8 @@ describe('PetsSettingsScreen', () => {
         }));
     });
 
-    it('chooses, previews and imports a local pet directory on desktop', async () => {
+    it('chooses, previews and imports a local pet directory through the desktop-local sidecar', async () => {
+        tauriDesktopState.current = true;
         const localDirectoryPet = {
             ...detectedPet,
             sourceKey: 'pet:localdirectory001',
@@ -795,23 +926,23 @@ describe('PetsSettingsScreen', () => {
             mediaType: 'image/png',
         } satisfies ImportedLocalPetPackageV1;
         pickDesktopPetDirectoryMock.mockResolvedValueOnce('/Users/tester/pets/legacy-pet');
-        machineRpcWithServerScopeMock.mockImplementation(({ method }: { method: string; payload?: Record<string, unknown> }) => {
+        localRpcMock.mockImplementation(async (method: string) => {
             if (method === PET_DAEMON_RPC_METHODS.INSPECT_LOCAL_DIRECTORY) {
-                return Promise.resolve({ ok: true, package: localDirectoryPet });
+                return { ok: true, package: localDirectoryPet };
             }
             if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
-                return Promise.resolve({
+                return {
                     sourceKey: localDirectoryPet.sourceKey,
                     mediaType: 'image/png',
                     digest: localDirectoryPet.digest,
                     dataBase64: 'AQID',
                     sizeBytes: 3,
-                });
+                };
             }
             if (method === PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE) {
-                return Promise.resolve({ importedPet: importedFromDirectory });
+                return { importedPet: importedFromDirectory };
             }
-            return Promise.reject(new Error(`Unexpected RPC method ${method}`));
+            throw new Error(`Unexpected local RPC method ${method}`);
         });
 
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
@@ -821,23 +952,27 @@ describe('PetsSettingsScreen', () => {
         await screen.pressByTestIdAsync('settings-pets-choose-local-directory');
 
         expect(pickDesktopPetDirectoryMock).toHaveBeenCalledTimes(1);
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
-            machineId: 'machine-pets',
-            serverId: 'server-pets',
-            method: PET_DAEMON_RPC_METHODS.INSPECT_LOCAL_DIRECTORY,
-            payload: { packagePath: '/Users/tester/pets/legacy-pet' },
-        });
+        expect(localRpcMock).toHaveBeenCalledWith(
+            PET_DAEMON_RPC_METHODS.INSPECT_LOCAL_DIRECTORY,
+            { packagePath: '/Users/tester/pets/legacy-pet' },
+        );
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
         expect(screen.findByTestId('settings-pets-detected-tile-pet-localdirectory001')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-detected-source-pet-localdirectory001')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-import-to-account-pet-localdirectory001')).toBeNull();
 
         await screen.pressByTestIdAsync('settings-pets-use-on-this-device-pet-localdirectory001');
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
-            machineId: 'machine-pets',
-            serverId: 'server-pets',
-            method: PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE,
-            payload: { sourceKey: localDirectoryPet.sourceKey },
-        });
+        expect(localRpcMock).toHaveBeenCalledWith(
+            PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE,
+            { sourceKey: localDirectoryPet.sourceKey },
+        );
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(upsertLocalPetSourceSpy).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'happierManagedLocal',
+            sourceKey: importedFromDirectory.sourceKey,
+            desktopLocal: true,
+        }));
+        expect(upsertLocalPetSourceSpy.mock.calls.at(-1)?.[0]).not.toHaveProperty('daemonTarget');
         expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
             petsSelectedPetOverride: {
                 kind: 'happierManagedLocal',
@@ -847,8 +982,9 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('shows a local directory diagnostic when the desktop picker or inspection fails', async () => {
+        tauriDesktopState.current = true;
         pickDesktopPetDirectoryMock.mockResolvedValueOnce('/Users/tester/pets/broken');
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({
+        localRpcMock.mockResolvedValueOnce({
             ok: false,
             errorCode: 'validation_failed',
             error: 'Pet package validation failed.',
@@ -861,6 +997,174 @@ describe('PetsSettingsScreen', () => {
 
         expect(screen.findByTestId('settings-pets-local-directory-error')).not.toBeNull();
         expect(screen.getTextContent()).toContain('validation_failed');
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it('discovers, previews and applies desktop-local pets without an account machine or server', async () => {
+        tauriDesktopState.current = true;
+        machinesState.current = [];
+        activeServerSnapshotState.current = {
+            serverId: '',
+            serverUrl: '',
+            generation: 1,
+        };
+        localRpcMock.mockImplementation(async (method: string) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [detectedPet] };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
+                return {
+                    sourceKey: detectedPet.sourceKey,
+                    mediaType: 'image/webp',
+                    digest: detectedPet.digest,
+                    dataBase64: 'AQID',
+                    sizeBytes: 3,
+                };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE) {
+                return { importedPet: importedLocalPet };
+            }
+            throw new Error(`Unexpected local RPC method ${method}`);
+        });
+
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await flushHookEffects();
+        expect(localRpcMock).toHaveBeenCalledWith(
+            PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES,
+            expect.objectContaining({ includeManagedLocal: true }),
+        );
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(upsertLocalPetSourceSpy).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'detectedCodexHome',
+            sourceKey: detectedPet.sourceKey,
+            desktopLocal: true,
+        }));
+        expect(upsertLocalPetSourceSpy.mock.calls.at(-1)?.[0]).not.toHaveProperty('daemonTarget');
+        expect(screen.root.findAllByType('Image').some((node) => node.props.source === 'data:image/webp;base64,AQID')).toBe(true);
+
+        await screen.pressByTestIdAsync(detectedPetTestIds.useOnThisDevice);
+        expect(localRpcMock).toHaveBeenCalledWith(
+            PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE,
+            { sourceKey: detectedPet.sourceKey },
+        );
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsSelectedPetOverride: {
+                kind: 'happierManagedLocal',
+                sourceKey: importedLocalPet.sourceKey,
+            },
+        });
+        const persistedMetadata = upsertLocalPetSourceSpy.mock.calls.at(-1)?.[0] as LocalPetSourceMetadata;
+        expect(persistedMetadata).toMatchObject({
+            kind: 'happierManagedLocal',
+            sourceKey: importedLocalPet.sourceKey,
+            desktopLocal: true,
+        });
+        expect(persistedMetadata).not.toHaveProperty('daemonTarget');
+    });
+
+    it('selects a discovered desktop-local Codex pet directly via a device-local override and shows the default tile selected', async () => {
+        tauriDesktopState.current = true;
+        machinesState.current = [];
+        activeServerSnapshotState.current = { serverId: '', serverUrl: '', generation: 1 };
+        localRpcMock.mockImplementation(async (method: string) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [detectedPet] };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
+                return {
+                    sourceKey: detectedPet.sourceKey,
+                    mediaType: 'image/webp',
+                    digest: detectedPet.digest,
+                    dataBase64: 'AQID',
+                    sizeBytes: 3,
+                };
+            }
+            throw new Error(`Unexpected local RPC method ${method}`);
+        });
+
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await flushHookEffects();
+
+        expect(screen.findByTestId(detectedPetTestIds.source)?.props.onPress).toBeTypeOf('function');
+        await screen.pressByTestIdAsync(detectedPetTestIds.source);
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsSelectedPetOverride: {
+                kind: 'detectedCodexHome',
+                sourceKey: detectedPet.sourceKey,
+            },
+        });
+        expect(applySettingsSpy).not.toHaveBeenCalled();
+    });
+
+    it('restores a persisted desktop-local pet after restart and removes it without deleting via a machine target', async () => {
+        tauriDesktopState.current = true;
+        machinesState.current = [];
+        activeServerSnapshotState.current = {
+            serverId: '',
+            serverUrl: '',
+            generation: 1,
+        };
+        const desktopLocalMetadata = {
+            kind: 'happierManagedLocal',
+            sourceKey: importedLocalPet.sourceKey,
+            petId: importedLocalPet.petId,
+            displayName: importedLocalPet.displayName,
+            mediaType: importedLocalPet.mediaType,
+            digest: importedLocalPet.digest,
+            sizeBytes: importedLocalPet.sizeBytes,
+            desktopLocal: true as const,
+        } satisfies LocalPetSourceMetadata;
+        localPetSourcesState.current = {
+            [desktopLocalMetadata.sourceKey]: desktopLocalMetadata,
+        };
+        localSettingsState.petsSelectedPetOverride = {
+            kind: 'happierManagedLocal',
+            sourceKey: desktopLocalMetadata.sourceKey,
+        };
+        localRpcMock.mockImplementation(async (method: string) => {
+            if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
+                return {
+                    sourceKey: desktopLocalMetadata.sourceKey,
+                    mediaType: 'image/webp',
+                    digest: desktopLocalMetadata.digest,
+                    dataBase64: 'AQID',
+                    sizeBytes: 3,
+                };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE) {
+                return { ok: true, sourceKey: desktopLocalMetadata.sourceKey };
+            }
+            throw new Error(`Unexpected local RPC method ${method}`);
+        });
+
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+        await flushHookEffects();
+
+        expect(localRpcMock).toHaveBeenCalledWith(
+            PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET,
+            { sourceKey: desktopLocalMetadata.sourceKey },
+        );
+        expect(screen.findByTestId(importedLocalPetTestIds.source)).not.toBeNull();
+        expect(screen.root.findAllByType('Image').some((node) => node.props.source === 'data:image/webp;base64,AQID')).toBe(true);
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync(importedLocalPetTestIds.removeFromDevice);
+        expect(localRpcMock).toHaveBeenCalledWith(
+            PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE,
+            { sourceKey: desktopLocalMetadata.sourceKey },
+        );
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(removeLocalPetSourceSpy).toHaveBeenCalledWith(desktopLocalMetadata.sourceKey);
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsSelectedPetOverride: { kind: 'inherit' },
+        });
     });
 
     it('shows a progress state while Codex pet detection is running', async () => {
@@ -1626,6 +1930,70 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId(accountPetTestIds.source)).not.toBeNull();
     });
 
+    it('imports a discovered desktop-local pet to the account only through the explicit server upload path', async () => {
+        tauriDesktopState.current = true;
+        featureState.syncEnabled = true;
+        machinesState.current = [];
+        activeServerSnapshotState.current = { serverId: '', serverUrl: '', generation: 1 };
+        serverFetchMock.mockResolvedValueOnce({
+            ok: true,
+            headers: new Headers(),
+            arrayBuffer: async () => new ArrayBuffer(0),
+            json: async () => ({ ok: true, pet: accountPet }),
+        } as unknown as Awaited<ReturnType<typeof serverFetchMock>>);
+        localRpcMock.mockImplementation(async (method: string) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) return { ok: true, pets: [detectedPet] };
+            if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
+                return {
+                    sourceKey: detectedPet.sourceKey,
+                    mediaType: 'image/webp',
+                    digest: detectedPet.digest,
+                    dataBase64: 'AQID',
+                    sizeBytes: 3,
+                };
+            }
+            if (method === 'pets.prepareAccountImport') {
+                return {
+                    ok: true,
+                    request: {
+                        manifest: detectedPet.manifest,
+                        spritesheet: {
+                            mediaType: 'image/webp',
+                            encoding: 'base64',
+                            data: 'AQID',
+                            sizeBytes: 3,
+                            digest: 'sha256:sheet',
+                        },
+                        origin: { kind: 'manualImport' },
+                    },
+                };
+            }
+            throw new Error(`Unexpected local RPC method ${method}`);
+        });
+
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await screen.pressByTestIdAsync(detectedPetTestIds.importToAccount);
+        await flushHookEffects();
+
+        expect(localRpcMock).toHaveBeenCalledWith('pets.prepareAccountImport', {
+            sourceKey: detectedPet.sourceKey,
+            petsSyncEnabled: true,
+        });
+        expect(serverFetchMock).toHaveBeenCalledWith('/v1/account/pets', expect.objectContaining({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: expect.stringContaining('manualImport'),
+        }), { retry: 'none' });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(upsertAccountPetSpy).toHaveBeenCalledWith(accountPet);
+        expect(applySettingsSpy).toHaveBeenCalledWith({
+            petsSelectedPetRef: { kind: 'accountPet', accountPetId: accountPet.accountPetId },
+        });
+    });
+
     it('renders account pets disabled by default', async () => {
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
@@ -1679,18 +2047,23 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('exposes one device override test id for each override control', async () => {
+        tauriDesktopState.current = true;
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
         expect(screen.findAllByTestId('settings-pets-device-override')).toHaveLength(1);
         expect(screen.findAllByTestId('settings-pets-desktop-overlay-device-override')).toHaveLength(1);
-        const deviceOverrideMenu = screen.findAllByType('DropdownMenu')[0];
+        const menus = screen.findAllByType('DropdownMenu');
+        const deviceOverrideMenu = menus[0];
         expect(deviceOverrideMenu?.props.itemTrigger?.itemProps?.testID).toBeUndefined();
-        const desktopOverrideMenu = screen.findAllByType('DropdownMenu')[1];
+        const themeMenu = menus[1];
+        expect(themeMenu?.props.itemTrigger?.itemProps?.testID).toBe('settings-theme-selector-trigger');
+        const desktopOverrideMenu = menus[2];
         expect(desktopOverrideMenu?.props.itemTrigger?.itemProps?.testID).toBeUndefined();
     });
 
-    it('links to external sources, reminders, backups and diagnostics settings', async () => {
+    it('links to local external source sections, reminders, backups, diagnostics and legacy migration', async () => {
+        tauriDesktopState.current = true;
         const pushSpy = vi.spyOn(router, 'push');
         try {
             const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
@@ -1700,11 +2073,13 @@ describe('PetsSettingsScreen', () => {
             await screen.pressByTestIdAsync('settings-pets-related-reminders');
             await screen.pressByTestIdAsync('settings-pets-related-backups');
             await screen.pressByTestIdAsync('settings-pets-related-diagnostics');
+            await screen.pressByTestIdAsync('settings-pets-related-legacy-migration');
 
-            expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources');
-            expect(pushSpy).toHaveBeenCalledWith('/settings/notifications');
+            expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources?section=sources');
+            expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources?section=notifications');
             expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources?section=backups');
-            expect(pushSpy).toHaveBeenCalledWith('/settings/diagnosis');
+            expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources?section=diagnostics');
+            expect(pushSpy).toHaveBeenCalledWith('/settings/external-sources?section=legacy-migration');
         } finally {
             pushSpy.mockRestore();
         }

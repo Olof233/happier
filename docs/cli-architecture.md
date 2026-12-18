@@ -234,6 +234,16 @@ segments and releases only drained writers. Codex tool boundaries wait for admis
 into the existing session commit queue, while acknowledgement settles in the writer;
 turn-end flushes await settlement and return the durable delivery summaries.
 
+Claude's live provider rows, streamed text revisions, and ordered transcript
+notices use the session mutation journal. The SDK runner's existing message queue orders local
+admission at tool boundaries, interruptions, and turn completion. Output keeps
+its place through reconnect once journal admission succeeds, so a held relay
+reply does not hold up admission of subsequent output. Live text previews
+continue over the ephemeral stream. Relay acknowledgement supplies the exact
+committed sequence for consumers of the transcript. The terminal transcript
+scanner uses the same journal for live rows, and recovered history reuses
+matching live custody by exact transcript identity.
+
 In development source, ACP output observations enter the existing session mutation
 journal with explicit external provenance. Assistant and thinking snapshots,
 provider-observed input, media-only rows, and lifecycle mutations share that
@@ -786,8 +796,10 @@ before it failed. CLI self-update callers are ≥ 0.2.13; current desktop hsetup
 an installed 0.2.12 CLI to satisfy its 0.2.13 setup floor. The persisted
 formats a new daemon may migrate at start are forward-tolerant within 0.2 (settings
 `SUPPORTED_SCHEMA_VERSION` 6 is unchanged since 0.2.12 and a newer schema only logs a warning). No
-0.2 release forbids rollback; the first release whose migration an older reader cannot read must add
-a rollback floor to this transaction before it ships.
+0.2 release forbids automatic rollback. An incompatible migration must wait until the activation
+transaction commits or establish a rollback floor. The first borrowed-terminal descendant
+checkpoint can take the existing home-wide activation lock only outside an active update,
+and checks that the running managed CLI is still selected before it writes.
 
 **K5 — per-machine update facts.** `readCliUpdateFacts` (`apps/cli/src/cli/runtime/update/cliUpdateFacts.ts`,
 schema `CliUpdateFactsSchema` in `@happier-dev/protocol`) reports `currentVersion`, the ring-filtered
@@ -1807,8 +1819,10 @@ and its `schema/README.md`, observed on `0.1.22`):
   the environment) as `not_started`. The adapter keeps the handoff when a launch error
   could have occurred after dispatch. Liveness, adoption, input and `happier attach`
   (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
-  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  the managed runner's command, or, for a terminal-started session's own terminal (below),
+  the root program it was adopted with. Herdr Core can restart a lost kept terminal as a shell
   with the same address and labels. Happier retires the attachment and leaves that shell available.
+  `dispose` and `releaseEndedHost` act only on terminals Happier launched.
   Herdr Core keeps a
   finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
   Herdr panes do not, so the shared confirmed-dead retirement in
@@ -1831,9 +1845,32 @@ host; a provider with no terminal presentation starts headless, as with every ot
 daemon also admits the running core before spawning the runner, resolving the socket from the
 runner's environment (a session or profile environment can name another core), so a missing or
 unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
-runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
-Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
-`happier attach` runs `hc attach <terminalId>` against the recorded socket.
+runner.
+
+`runClaude` calls `terminal/runtime/inheritedHerdrCoreRuntime.ts` for sessions started from a
+terminal with the unified runtime enabled and both input and output attached to a TTY. CLI
+dispatch resolves classic Herdr panes, and the Core resolver preserves an existing terminal
+mode. Other agent commands use their existing startup paths. The launch-origin parser checks
+the provider's option arity before treating `--started-by` as a runner flag.
+Herdr Core sets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` in every terminal, and programs
+it did not start (a tmux server, for example) can inherit them, so adoption requires the core to
+report the terminal live, its root program to be an OS ancestor of the process, and the runner to
+hold that controlling terminal's foreground (`terminal/runtime/processAncestry.ts`, shared with native
+client custody). An inherited shell and the runner have distinct job-control process groups. A process running in an
+`hc` terminal cannot outlive the core that owns it, so a core that cannot be reached or admitted
+means stale inherited variables: the command warns on the console and keeps the normal host. A
+terminal that is gone, finished or not an ancestor is not adopted. The adopted identity's session
+name is `adopted-<address>-<root pid>-<process group>` (`adoptedHerdrCoreSessionName`). The root PID
+identifies where the session is displayed, and the process group controls the foreground viewer's
+suspend and resume. Claude runs in Happier's private PTY. The existing PTY host adapter owns app
+prompt delivery, controls, screen capture, and liveness. `launchForegroundPtyProcess` relays the
+private PTY's input and output in the current terminal. Claude keeps the `HC_*` variables used for
+its own status reports. The child startup receipt identifies the native client for the borrowed
+attachment, and Stop retires that process before removing the attachment. The shell can be reused
+after Claude exits. Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`.
+`happier attach` runs `hc attach` in the invoking terminal against the recorded Core socket for a
+managed session. From inside that Core or for a borrowed attachment, it names the terminal to
+switch to in Herdr.
 
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
@@ -1923,7 +1960,41 @@ In the development source, daemon startup reattachment uses the same terminal
 serviceability publication owner as live session reports. This retains the exact
 attachment identity and borrowed lifecycle before runner exit, even if the runner
 releases its local descriptor first; exit retirement cannot clear a replacement
-attachment's serviceability.
+attachment's serviceability. A borrowed terminal can outlive its runner. Stop
+recovery (`daemon/sessions/recoverStrandedTerminalControlServiceability.ts`) uses
+runner absence when the local borrowed descriptor matches the session's attachment metadata
+or when that metadata records retirement and the local descriptor is absent. If the
+exact borrowed descriptor remains, Stop retries release through the existing
+terminal disposition owner and leaves the user's shell open. Release requires
+confirmed exit of any recorded native client process before publishing retirement
+and removing the descriptor. A cleanup failure keeps Stop available for retry
+and yields an incomplete result. A failed process census or newly observed child
+leaves a retained launcher running so its descendants can still be found on retry.
+Before a successful census can authorize signaling, the shared process-tree owner
+records its verified descendants in the exact borrowed descriptor under the existing
+attachment lock. If discovery loses a descendant's ancestry mid-check, the
+descriptor retains its observed birth identity as evidence. A live child with an
+unreadable birth can also keep retirement pending. Stop preserves any birth
+already recorded for that PID. A PID-only observation cannot authorize a signal.
+If the child is reparented before Stop can prove its birth and ancestry, Stop
+keeps the descriptor until the PID exits. Closing that client makes Stop retryable.
+A retry in the runner or daemon rechecks the recorded birth identities
+even after the launcher dies and a child is reparented. The descriptor stays in
+place until every retained generation is gone. A concurrent caller with a
+captured descriptor can confirm an earlier release when the file is absent and
+its captured identities have exited.
+The first descendant checkpoint advances the on-disk descriptor from v3 to
+v4. While managed activation holds the home lock, Stop remains incomplete and can be retried.
+A managed candidate left running after rollback also cannot advance the descriptor. The restored
+CLI can still read the v3 attachment. If a manual downgrade encounters an already committed v4
+checkpoint, the older CLI leaves it in place. Use a CLI that supports v4 to finish Stop.
+Retrying an already published retirement keeps its original observation.
+Runner absence requires a dead `hostPid` and a conclusive absence result from
+`classifySessionRunnerLockPresence`. A resumed runner claims that lock before
+it connects or rewrites `hostPid`, so metadata can still name the departed
+runner. A live or suspended holder blocks recovery, and unreadable lock
+evidence produces a missing-topology result. An older borrowed descriptor without
+native client custody can also use a positively dead exact pane and an absent lock.
 Owned runner exit also invokes the existing disconnected-host supervisor: a
 positively dead pane retires its exact attachment, while an alive independent
 provider host remains recoverable rather than being closed on controller loss.
@@ -1969,7 +2040,9 @@ per-surface action availability and approvals remain the policy owners.
 After proving runner exit, Stop supplies its captured attachment to that owner:
 if normal exit already removed the descriptor, the same owned-host disposal and
 metadata-retirement pipeline still completes. Borrowed attachments release control
-without closing the user's pane. The canonical descriptor reader distinguishes
+without closing the user's pane. When the descriptor retains a native launcher,
+the process-tree terminator rechecks the launcher and its captured children's
+process identities before each signal. The canonical descriptor reader distinguishes
 absence from unreadable evidence; a replacement or unreadable descriptor never
 counts as successful completion. No separate supervisor-deferral mechanism is
 needed for this overlap.
@@ -2255,6 +2328,24 @@ read fails, or the consumer cancels it. The quota store has no authoritative dae
 availability fact; if no daemon serves an accepted request, that request can
 remain pending. The [compatibility notes](compatibility.md#quota-refresh-outcomes-02-development)
 describe the released plain/sealed wire shapes and mixed-version limits.
+
+### Connected-service refresh failure classification (development)
+
+A profile's credential health is shared through the server. Confirmed refresh
+failures, including `invalid_grant`, `invalid_client`, a token-endpoint 401,
+and a missing refresh token, can mark the profile `needs_reauth`. Provider
+checks can also establish that reconnect is required, for example when a
+Claude credential lacks the Claude Code scope.
+
+A token-endpoint 403 without `invalid_grant` or `invalid_client` leaves the
+grant's status uncertain. An edge or network policy can return that status.
+The refresh classifier reports `unknown` and records `refresh_failed_retryable`
+with the HTTP status and provider code. Other machines remain eligible to
+refresh the profile. A forced reprobe preserves an existing reconnect latch
+when its result is inconclusive. A successful eligible refresh or a reconnect
+can clear the latch. A quota-endpoint 403 still triggers a refresh probe. The
+quota coordinator can also require reconnect when the provider marks the quota
+failure itself as terminal.
 
 ### Claude pool launch settings (development)
 
@@ -2562,6 +2653,10 @@ member. The daemon projects that pool wait even when its profile is null.
 Codex app-server's accepted terminal failure owns the report; account-change and
 temporary-capacity presentation retain prompt-loop handling without a second
 report, and provider-owned intra-turn retries remain nonterminal.
+When Codex app-server reports a retry for the active turn, the runtime publishes
+its sanitized reconnect message and available details through the standard
+informational transcript event. The provider owns the retry policy and terminal
+turn result.
 
 After a successful Codex continuation, the runtime re-reads a previously
 usage-limited native goal and uses the existing status-only goal setter to
@@ -2967,6 +3062,55 @@ dialog broker, and the shared cross-Agent permission handler. It adds no disk
 journal for publication or recovery after process exit; completion history retains
 the separate durable owner described above.
 
+## SourcePet local desktop companion (development)
+
+This checkout carries the current SourcePet local desktop companion work in development; it is not a release statement or a promise about published builds. The local companion is managed in the desktop client and the local CLI sidecar, without requiring an account, server, relay, or login: local pets, device preferences, external-source status, and local chat are device-local. Local desktop notifications default to off (`desktopLocalNotificationsEnabled`), external notification preferences default to `enabled: false`, and clean installs expose four virtual source presets (Codex, Claude Code, Claude Cowork, OpenCode) that are all disabled until the user explicitly saves/enables sources; opening settings does not write `sources.json` or scan third-party directories. Hiding the pet or its desktop overlay does not stop tasks or the main client.
+
+Settings entries are `Settings → Pets` and `Settings → External Sources` (`sources`, `notifications`, `backups`, `diagnostics`, `legacy-migration`). The compiled local helper `sourcepet-local-sidecar` serves both the desktop JSON-lines sidecar and the `--bridge` hook/plugin entrypoint; its local helper mode avoids initializing legacy CLI account/server configuration and does not create old account/relay directories.
+
+### Four-source access flow
+
+Export produces reviewable files in a user-selected directory after preview; it never edits host configuration, never auto-installs/auto-trusts hooks or plugins, and never overwrites an existing file (`O_CREAT|O_EXCL|O_NOFOLLOW`, private `0600` write; existing files/symlinks are preserved and reported as `output_unavailable`). The user manually reviews, merges, and installs the exported files in the host application.
+
+- **Codex**: export Codex Hook JSON (`hooks` configuration) pointing at the current device's helper with `--bridge hook --source <id> --source-kind codex --root <root>`. Windows GUI command handling uses the version-pinned PowerShell encoded-command / `commandWindows` path; review the generated host configuration before merging it. Open-session targeting uses bounded source launch/jump checks and degrades to opening the app when exact session navigation cannot be confirmed.
+- **Claude Code**: export Claude Code Hook JSON with `--source-kind claude-code`; macOS can also read-only reconnect to a running Claude Desktop Code session through the Claude registry, while Windows and precise end states require Hooks. Subagent hooks carrying `agent_id` are ignored so they do not become separate capsules.
+- **Claude Cowork**: export a Cowork plugin ZIP containing `.claude-plugin/plugin.json` and `hooks/hooks.json` with `--source-kind claude-cowork`; install and enable it manually in Claude Desktop. An uploaded Claude plugin syncs to Code as well, so the plugin name is not an exclusive Cowork source. The observed private entrypoints are `claude-desktop` for Code and `local-agent` for Cowork: the adapter requires exact `local-agent` with no `agent_id` for Cowork and rejects `local-agent` for Claude Code, treating other entrypoints as Claude Code. This is a version-pinned adapter observed against Claude Desktop `4.23118.0` (and Hook lifecycle behavior against Claude Code `2.1.321`), not a stable public identity or authorization contract; re-verify after client upgrades, and unknown markers never grant permission or authorization.
+- **OpenCode**: export either the OpenCode v1 plugin ZIP (`source-pet.mjs`, `mapper.mjs`, `opencode.json.example`) or v2 plugin ZIP (`v2/index.mjs`, `v2-plugin.mjs`, `v2/package.json`, `opencode.json.example`), then install/configure it manually. Source plugins own their execution/run/sequence identity and call `--bridge emit`; v1/v2 only complete a run on native terminal evidence, not on `session.idle`, disconnects, deletion, or session disappearance, and filter subagent/other-workspace events.
+
+Generated hook configs include an explicit `--source-kind`, so a custom `sourceId` does not change the adapter type. Exported files embed the current device's absolute helper path plus the configured source root (the user's shared inbox when configured, otherwise the local `external-sources` root) and `sourceId`. Re-export and manually re-review/reinstall after moving a device, helper/bridge binary, home or `HAPPIER_HOME_DIR`, source root, or shared inbox. Disabling a source in Happier only stops acceptance/display and polling in the companion; it does not uninstall or disable hooks/plugins in the host application. Remove or disable those through the host's normal settings.
+
+### Local data homes
+
+The local home resolves through `resolveCliHappyHomeDir`: `~/.happier` by default, or `HAPPIER_HOME_DIR` when set (test/hidden automation uses an isolated root). The external-source config/state root is `<home>/external-sources/` unless overridden by the service/sidecar root, `HAPPIER_EXTERNAL_SOURCES_ROOT`, or `--root` on the bridge.
+
+- `<home>/external-sources/`: `desktop-preferences.json`, `sources.json` (both `configVersion: 1` envelopes), `sessions.json` (snapshot `version: 1` with sessions, pending events, notification transitions), `notifications.json` ledger/outbox state, `inbox/`, `config-backups/`, `legacy-s0-migration/` (`import-state.json`, `transaction.json`), and transient `hook-runs.json` / `bridge-lease.lock`. External Hook/plugin events store only whitelisted identifiers, status, timestamps, and an optional sanitized title; raw Hook input, prompts, conversation bodies, tool arguments/outputs, and authentication data are not persisted. Title sanitization accepts a trimmed single line without control characters/U+2028/U+2029 and at most 160 code points, otherwise omits the title.
+- `<home>/local-chat/`: local chat persistence under `sessions/<id>.json` and `provider-configs.json`. Local chat does persist user/assistant message text, structured handoff notes, read-only workspace Git metadata, and run/native-identity fields; it does not persist attachments, tool timelines, or diffs, and does not write chat bodies into external-source config, task state, or notification files.
+- `<home>/pets/imports/`: managed local pet copies and `.managed-local-pet-registry-v1.json`. Removing a managed pet from the list does not delete the user's original source directory/assets.
+
+### Legacy SourcePet import (read-only source)
+
+The old SourcePet Desktop data directory is only an explicitly selected read-only import source: macOS `~/Library/Application Support/SourcePet Desktop`, Windows `%APPDATA%/SourcePet Desktop`, Linux `$XDG_CONFIG_HOME/SourcePet Desktop` (default `~/.config/SourcePet Desktop`). Settings previews first, then imports supported legacy preferences/sources/sessions/notification keys/inbox events and pet atlas assets into the current local data. Import rejects bad, symlinked, or future-version files; migration targets must be outside the source root; source files, source directory listing, and original assets remain byte-unchanged. Repeated unchanged imports (`changed=false`) do not rewrite files or reapply device preferences. Legacy Hook migration/merge/rollback processes only `hooks`, preserves user hook handlers, filters unrelated private host fields from previews/exports, and exports a private file for manual installation or rollback; it never edits the host configuration.
+
+Migration/rollback limits: rollback is an unchanged-only three-way comparison against pre-import and post-import snapshots. It withdraws only content introduced by that import that still equals the post-import value; later new tasks/sources/preferences/device fields are preserved. If an imported item touched by the import was later modified, a later state references a removed item, or an old version-1 transaction lacks the post-apply snapshot, rollback atomically returns `rollback_conflict` with no partial writes and leaves files/pets untouched. Explicit configuration backup/restore is separate (`config-backups/`). There is no guarantee that older binaries can read newer data: unknown/future `configVersion` files are rejected read-only and preserved, and downgrade/mixed-version compatibility is governed by the repository's compatibility policy rather than assumed for local development formats.
+
+### Event V1 contract and bridge behavior
+
+Standard event fields are `protocolVersion: 1`, `eventId`, `sourceId`, `sessionId`, `runId`, `sequence`, `occurredAt`, `kind`, plus optional `title`. Identifiers are non-empty strings of at most 1024 UTF-8 bytes without NUL; `sequence` is a positive safe integer; `kind` is one of `started`, `waiting`, `resumed`, `completed`, `failed`, `cancelled`. Bridge writes `occurredAt` as Unix seconds (fractional via high-resolution time; Hook updates are strictly increasing), while readers also accept ISO date strings converted to Unix seconds. Storage identity is `sourceId + sessionId`; `runId` separates turns of the same session. Duplicate `eventId`, old/equal sequence within a run, retired runs (bounded to the last 128 per session), and events not newer than the current state cannot overwrite current state. A new run must begin with `started`; a terminal event arriving before its `started` is held in bounded pending storage (up to 1000 pending events; sessions capped at 1000) until paired. `completed` means the turn ended, not that the business goal succeeded.
+
+Input and persistence caps: raw `--bridge hook` JSON input is limited to 4 MiB on payload/streamed stdin; a standard event serialized JSON is limited to 64 KiB (65536 bytes) on write and inbox read; shared-inbox import scans at most 256 `.json` files per batch in sorted order with a cursor that advances past retained invalid/foreign files and wraps on the next scan. The Windows GUI argv metadata transport is separately whitelist-only (`session_id`, `thread_id`, `hook_event_name`, `turn_id`, `agent_id`, `is_interrupt`) and bounded to 8192 base64 characters. `--bridge hook` extracts only whitelisted fields while the raw Hook JSON lives in the bridge process; it does not persist prompts, tool inputs/outputs, or credentials. Hook events map lifecycle names to status kinds: `UserPromptSubmit → started`, `PermissionRequest → waiting`, `PostToolUse/PostToolUseFailure → resumed` (failure events release a pending wait, becoming `cancelled` when `is_interrupt` is true and otherwise ignored), `Stop → completed`, `StopFailure → failed`, `Interrupt → cancelled`, and `SessionEnd → cancelled` only for an unfinished run. `--bridge emit` is for source plugins that already own execution IDs and ordering; it accepts explicit source/session/run/sequence/kind and does not allocate sequences or a lease, and source failures must not be forged as pet command failures.
+
+Hook run/sequence allocation is serialized by the local `bridge-lease.lock` directory: stale after 10 seconds without heartbeat mtime, heartbeat every 2 seconds, bounded acquisition deadline 1.5 seconds. If the holder crashes, later events may fail until the lease becomes stale; old development lock directories do not participate in this protocol and are not auto-deleted. Publication uses a private temporary file plus atomic rename, and local snapshot persistence occurs before consumed inbox files are removed; a crash between snapshot save and unlink is replayed and deduped by `eventId`. There is no loss guarantee across process crashes, client cancellation of a Hook invocation, or disk failure, and lease acquisition/publish failure is reported to the browser/Hook caller (generated Claude Code/Cowork hooks use `onFailure: continue`; the bridge still fails loudly to its caller).
+
+Shared inboxes are only the explicitly configured per-source inboxes of enabled sources; they are never auto-discovered. Only the configured root's `inbox/` is scanned, and a root canonicalizing to the destination root is a no-op. Symlinked path components are rejected; invalid files, files for another `sourceId`, oversized files, directories, and symlinks are counted as rejected and left untouched in place (the cursor advances past them). Matching events are revalidated and stripped to standard fields, published atomically to the local inbox, and only then detached/deleted from the shared inbox; a producer's replacement file is left untouched. Destination publication failure leaves the source event; a crash after publish before delete replays via `eventId` dedupe. One unavailable inbox does not block other inboxes or the local inbox. Events for disabled sources are not accepted into state.
+
+### Provider/model ownership and task semantics
+
+The provider CLI/SDK owns execution, authentication, permission prompts, model selection, account configuration, and network behavior. Happier's local companion does not proxy provider model calls or accounts; creating a local session or opening the app does not start a provider, spawn a CLI, or call a model—the backend starts only after an explicit user send (and approved transition handoffs require a fresh preview token when applying the change). Invalid explicit provider executable paths fail closed rather than silently falling back to `PATH` or another installation, and no third-party CLI is auto-installed. Stopping tracking, dismissing/archiving a companion item, or hiding the pet/main window affects display only and does not cancel the provider task; explicit application quit interrupts running/waiting local turns as `interrupted`/failed with no successful answer. External disconnect, idle, stale state, or session disappearance never implies success; external `completed` again means only that the turn ended, not business-goal success.
+
+### Real limits
+
+The dated verification record in [SourcePet P3 verification](sourcepet-integration/p3-verification.md) is evidence from isolated synthetic roots, fake CLIs, local loopback SSE, hidden debug clients, and notification doubles, not release proof. Section 23 there is a historical merge-scope batch, not the overall final result; sections 24–29 record later local-chat/desktop work (local workspace, explicit cross-agent handoff, local activity/notifications, fully local desktop closeout, notification click/navigation guards, and helper isolation). Real models/accounts/hosts, physical multi-monitor behavior, Windows real-machine desktop/PowerShell/cmd execution, real platform notification callbacks, signed/notarized release artifacts, and release-product privacy audits remain unverified. Automatic delegation is not implemented; only explicit user-initiated switching is supported.
+
 ## Implementation references
 - CLI entry: `apps/cli/src/index.ts`
 - Daemon: `apps/cli/src/daemon`
@@ -2979,3 +3123,4 @@ the separate durable owner described above.
 - API clients: `apps/cli/src/api`
 - Persistence: `apps/cli/src/persistence.ts`
 - Config: `apps/cli/src/configuration.ts`
+- SourcePet local companion: `apps/cli/src/externalSources`, `apps/cli/src/localChat`, `apps/cli/src/sourcepetLocalSidecar.ts`, `apps/cli/src/sourcepetLocalSidecarEntry.ts`, `apps/ui/src-tauri/src/sourcepet_local.rs`, `apps/ui/sources/components/settings/pets`, [P3 verification record](sourcepet-integration/p3-verification.md)

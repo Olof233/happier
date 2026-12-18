@@ -11,14 +11,29 @@ import {
     buildExternalPetTrayItems,
     type PetCompanionTrayItem,
 } from '@/components/pets/activity';
-import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useAllMachines } from '@/sync/domains/state/storage';
-import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import {
+    DESKTOP_LOCAL_SCOPE_MACHINE_ID,
+    DESKTOP_LOCAL_SCOPE_SERVER_ID,
+    isDesktopLocalSourcePetTarget,
+} from '@/utils/platform/desktopLocalSourcePet';
+
+import { useDesktopLocalSourcePetAssociation } from './desktopLocalSourcePetAssociation';
+import { callExternalSourcesRpc } from './externalSourcesRpc';
 
 export const EXTERNAL_SOURCES_POLL_INTERVAL_MS = 2000;
 
+export type ExternalSourcesActivityAvailableSession = Readonly<{
+    sourceId: string;
+    sessionId: string;
+}>;
+
+const EMPTY_TRAY_ITEMS: PetCompanionTrayItem[] = [];
+const EMPTY_AVAILABLE_SESSIONS: ExternalSourcesActivityAvailableSession[] = [];
+
 export type ExternalSourcesActivityItemsResult = Readonly<{
     items: PetCompanionTrayItem[];
+    /** Non-archived external session identities available for local pin validation. */
+    availableSessions: readonly ExternalSourcesActivityAvailableSession[];
     refresh: () => Promise<void>;
     markRead: (item: PetCompanionTrayItem) => Promise<boolean>;
 }>;
@@ -38,12 +53,7 @@ async function sendExternalSessionAction(
         ...(item.runId ? { runId: item.runId } : {}),
     };
     try {
-        const raw = await machineRpcWithServerScope<unknown, ExternalSourceSessionActionRequestV1>({
-            machineId,
-            serverId,
-            method,
-            payload,
-        });
+        const raw = await callExternalSourcesRpc<unknown>(method, payload, { machineId, serverId });
         return Boolean(raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true);
     } catch {
         return false;
@@ -59,17 +69,23 @@ export function useExternalSourcesActivityItems(options?: Readonly<{
     enabled?: boolean;
     dismissedTrayItemKeys?: ReadonlySet<string> | readonly string[];
 }>): ExternalSourcesActivityItemsResult {
-    const machines = useAllMachines();
-    const activeServer = useActiveServerSnapshot();
-    const targetMachineId = React.useMemo(
-        () => machines.find((machine) => machine.active)?.id ?? machines[0]?.id ?? '',
-        [machines],
-    );
-    const targetServerId = String(activeServer.serverId ?? '').trim();
-    const enabled = options?.enabled !== false && Boolean(targetMachineId && targetServerId);
-    const [items, setItems] = React.useState<PetCompanionTrayItem[]>([]);
+    const localDesktop = isDesktopLocalSourcePetTarget();
+    const localAssociation = useDesktopLocalSourcePetAssociation();
+    const targetMachineId = DESKTOP_LOCAL_SCOPE_MACHINE_ID;
+    const itemMachineId = localAssociation.itemMachineId;
+    const targetServerId = DESKTOP_LOCAL_SCOPE_SERVER_ID;
+    const scopeKey = localDesktop ? localAssociation.scopeKey : 'disabled';
+    const enabled = options?.enabled !== false && localDesktop;
+    const [state, setState] = React.useState<Readonly<{
+        scopeKey: string;
+        items: PetCompanionTrayItem[];
+        availableSessions: readonly ExternalSourcesActivityAvailableSession[];
+    }>>(() => ({ scopeKey, items: [], availableSessions: EMPTY_AVAILABLE_SESSIONS }));
     const mountedRef = React.useRef(true);
-    const inFlightRef = React.useRef(false);
+    const activeScopeKeyRef = React.useRef(scopeKey);
+    activeScopeKeyRef.current = scopeKey;
+    const requestSeqRef = React.useRef(0);
+    const inFlightScopeKeyRef = React.useRef<string | null>(null);
     const dismissedKey = options?.dismissedTrayItemKeys instanceof Set
         ? [...options.dismissedTrayItemKeys].sort().join('\u001f')
         : Array.isArray(options?.dismissedTrayItemKeys)
@@ -84,20 +100,29 @@ export function useExternalSourcesActivityItems(options?: Readonly<{
     }, []);
 
     const fetchSnapshot = React.useCallback(async (): Promise<void> => {
-        if (!enabled || inFlightRef.current) return;
-        inFlightRef.current = true;
+        if (!enabled) return;
+        const requestScopeKey = scopeKey;
+        if (activeScopeKeyRef.current !== requestScopeKey) return;
+        if (inFlightScopeKeyRef.current === requestScopeKey) return;
+        inFlightScopeKeyRef.current = requestScopeKey;
+        const requestSeq = ++requestSeqRef.current;
         try {
-            const raw = await machineRpcWithServerScope<unknown, Record<string, never>>({
-                machineId: targetMachineId,
-                serverId: targetServerId,
-                method: EXTERNAL_SOURCES_RPC_METHODS.GET_SNAPSHOT,
-                payload: {},
-            });
+            const raw = await callExternalSourcesRpc<unknown>(
+                EXTERNAL_SOURCES_RPC_METHODS.GET_SNAPSHOT,
+                {},
+                { machineId: targetMachineId, serverId: targetServerId },
+            );
             const parsed = ExternalSourcesSnapshotResponseV1Schema.safeParse(raw);
             if (!parsed.success || !parsed.data.ok) return;
+            if (
+                !mountedRef.current
+                || activeScopeKeyRef.current !== requestScopeKey
+                || requestSeqRef.current !== requestSeq
+            ) return;
             const next = buildExternalPetTrayItems(parsed.data.sessions.map((session) => ({
-                machineId: targetMachineId,
+                machineId: itemMachineId,
                 sourceId: session.sourceId,
+                sourceAdapter: session.sourceAdapter,
                 sourceName: session.sourceName,
                 sourceColor: session.sourceColor,
                 sessionId: session.sessionId,
@@ -108,20 +133,35 @@ export function useExternalSourcesActivityItems(options?: Readonly<{
                 title: session.title,
                 unread: session.unread,
             })));
-            if (mountedRef.current) setItems(next);
+            const history = parsed.data.historySessions
+                ?? [...parsed.data.sessions, ...(parsed.data.stoppedSessions ?? [])];
+            const seenSessions = new Set<string>();
+            const availableSessions: ExternalSourcesActivityAvailableSession[] = [];
+            for (const session of history) {
+                const key = JSON.stringify([session.sourceId, session.sessionId]);
+                if (seenSessions.has(key)) continue;
+                seenSessions.add(key);
+                availableSessions.push({ sourceId: session.sourceId, sessionId: session.sessionId });
+            }
+            setState({ scopeKey: requestScopeKey, items: next, availableSessions });
         } catch {
-            // Keep the last successful snapshot. Connectivity failures are
-            // represented by the daemon's connection state, not invented here.
+            // Keep the last successful snapshot for the same scope. Connectivity
+            // failures are represented by the daemon's connection state, not invented here.
         } finally {
-            inFlightRef.current = false;
+            if (inFlightScopeKeyRef.current === requestScopeKey) {
+                inFlightScopeKeyRef.current = null;
+            }
         }
-    }, [enabled, targetMachineId, targetServerId]);
+    }, [enabled, itemMachineId, scopeKey, targetMachineId, targetServerId]);
 
     React.useEffect(() => {
+        requestSeqRef.current += 1;
+        inFlightScopeKeyRef.current = null;
         if (!enabled) {
-            setItems([]);
+            setState({ scopeKey, items: EMPTY_TRAY_ITEMS, availableSessions: EMPTY_AVAILABLE_SESSIONS });
             return undefined;
         }
+        setState({ scopeKey, items: EMPTY_TRAY_ITEMS, availableSessions: EMPTY_AVAILABLE_SESSIONS });
         void fetchSnapshot();
         const timer = setInterval(() => {
             void fetchSnapshot();
@@ -129,23 +169,31 @@ export function useExternalSourcesActivityItems(options?: Readonly<{
         return () => {
             clearInterval(timer);
         };
-    }, [enabled, fetchSnapshot]);
+    }, [enabled, fetchSnapshot, scopeKey]);
+
+    const items = state.scopeKey === scopeKey ? state.items : EMPTY_TRAY_ITEMS;
+    const availableSessions = state.scopeKey === scopeKey
+        ? state.availableSessions
+        : EMPTY_AVAILABLE_SESSIONS;
 
     const refresh = React.useCallback(async () => {
         await fetchSnapshot();
     }, [fetchSnapshot]);
 
     const markRead = React.useCallback(async (item: PetCompanionTrayItem): Promise<boolean> => {
-        if (!enabled) return false;
+        const requestScopeKey = scopeKey;
+        if (!enabled || activeScopeKeyRef.current !== requestScopeKey) return false;
+        if (item.machineId && item.machineId !== itemMachineId) return false;
         const ok = await sendExternalSessionAction(
             targetMachineId,
             targetServerId,
             EXTERNAL_SOURCES_RPC_METHODS.MARK_READ,
             item,
         );
-        if (ok) await fetchSnapshot();
-        return ok;
-    }, [enabled, fetchSnapshot, targetMachineId, targetServerId]);
+        if (!ok || !mountedRef.current || activeScopeKeyRef.current !== requestScopeKey) return false;
+        await fetchSnapshot();
+        return mountedRef.current && activeScopeKeyRef.current === requestScopeKey;
+    }, [enabled, fetchSnapshot, itemMachineId, scopeKey, targetMachineId, targetServerId]);
 
     // Re-filtering locally mirrors the daemon's dismissed-key view between polls.
     const visibleItems = React.useMemo(() => {
@@ -154,5 +202,5 @@ export function useExternalSourcesActivityItems(options?: Readonly<{
         return items.filter((item) => !dismissed.has(item.dismissKey));
     }, [dismissedKey, items]);
 
-    return { items: visibleItems, refresh, markRead };
+    return { items: visibleItems, availableSessions, refresh, markRead };
 }

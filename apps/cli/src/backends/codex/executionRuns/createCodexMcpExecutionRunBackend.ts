@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
 import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId, StartSessionResult, ToolCallId } from '@/agent/core';
 import type { PermissionMode } from '@/api/types';
+import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { CodexMcpClient } from '@/backends/codex/codexMcpClient';
 import type { CodexToolResponse } from '@/backends/codex/types';
 import { extractCodexToolErrorText } from '@/backends/codex/runtime/sessionTurnLifecycle';
@@ -23,8 +24,14 @@ export function createCodexMcpExecutionRunBackend(args: Readonly<{
   reasoningEffort?: string;
   reasoningSummary?: 'auto' | 'none';
   permissionMode: PermissionMode;
+  permissionHandler?: AcpPermissionHandler;
 }>): AgentBackend {
   const client = new CodexMcpClient({ env: args.env });
+  if (args.permissionHandler && typeof (client as unknown as { setPermissionHandler?: unknown }).setPermissionHandler === 'function') {
+    client.setPermissionHandler({
+      handleToolCall: (toolCallId, toolName, input) => args.permissionHandler!.handleToolCall(toolCallId, toolName, input),
+    });
+  }
   const handlers = new Set<AgentMessageHandler>();
   let backendSessionId: SessionId | null = null;
   let vendorSessionId: SessionId | null = null;

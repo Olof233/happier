@@ -13,6 +13,7 @@ import {
   isSessionStopConfirmed,
   matchesSessionAgentTransitionDividerAgentsV1,
   readPendingLocalId,
+  readDisplayableSessionWorkStateV1,
   readSessionAgentTransitionDividerFromStoredRecordV1,
   rejectUndispatchedSessionAgentTransition,
   sanitizeSessionUserMessageSendMeta,
@@ -78,6 +79,11 @@ import {
   type LocalAgentNativeResumeRecordStore,
 } from './agentNativeReturn';
 import { buildSessionAgentTransitionActivationBrief } from './buildSessionAgentTransitionActivationBrief';
+import {
+  applySessionHandoffContextToMetadata,
+  readStoredSessionHandoffContextFromMetadata,
+  resolveEffectiveSessionHandoffContext,
+} from './sessionHandoffContextCarry';
 import {
   collectWorkspaceHandoffFacts,
   readWorkspaceGitBaselineV1,
@@ -207,6 +213,7 @@ function buildDividerContent(params: Readonly<{
   returningAgentLastSeenSeqInclusive: number | null;
   handoffContext?: SessionAgentTransitionRequestV1['handoffContext'];
   workspaceFacts?: import('@happier-dev/protocol').WorkspaceHandoffFactsV1;
+  workState?: import('@happier-dev/protocol').SessionWorkStateV1;
 }>): SessionStoredMessageContent {
   // The sidecar goes through the contract owner's schema and key on the way OUT,
   // not only on the way in. The schema trims and bounds both ids, and the single
@@ -226,6 +233,7 @@ function buildDividerContent(params: Readonly<{
       : { returningAgentLastSeenSeqInclusive: params.returningAgentLastSeenSeqInclusive }),
     ...(params.handoffContext ? { handoffContext: params.handoffContext } : {}),
     ...(params.workspaceFacts ? { workspaceFacts: params.workspaceFacts } : {}),
+    ...(params.workState ? { workState: params.workState } : {}),
   });
   const payload = {
     role: 'agent',
@@ -873,6 +881,12 @@ export async function runSessionAgentTransition(params: Readonly<{
     workspacePath,
     baseline: readWorkspaceGitBaselineV1(stoppedMetadata.workspaceGitBaselineV1),
   });
+  const departingWorkState = readDisplayableSessionWorkStateV1(stoppedMetadata.sessionWorkStateV1);
+  const effectiveHandoffContext = resolveEffectiveSessionHandoffContext({
+    previous: readStoredSessionHandoffContextFromMetadata(stoppedMetadata),
+    request: request.handoffContext,
+    ...(request.handoffContextMode ? { mode: request.handoffContextMode } : {}),
+  });
   const seed = await buildSessionAgentTransitionActivationBrief({
     credentials: params.credentials,
     sessionId: request.sessionId,
@@ -886,6 +900,7 @@ export async function runSessionAgentTransition(params: Readonly<{
     // read at all. The read-only rebuild that runs afterwards passes `null` and
     // omits them rather than reading whatever now sits in the same keys.
     departingAgentCurrentView: stoppedMetadata,
+    departingWorkState,
     transcriptHeadSeqInclusive: transcriptHeadSeq,
     // Only on a native return, and only from the resolved record: the target is
     // resuming the conversation it left, so the replay carries the delta since
@@ -894,7 +909,7 @@ export async function runSessionAgentTransition(params: Readonly<{
     // FULL replay — a fresh target can never be starved to an away-delta,
     // because there is no bound to starve it with.
     returningAgentLastSeenSeq: nativeReturn?.departureSeqInclusive ?? null,
-    handoffContext: request.handoffContext ?? null,
+    handoffContext: effectiveHandoffContext,
     workspaceFacts,
   });
   // Only a genuinely failed bounded retrieval may fail a transition whose
@@ -931,8 +946,9 @@ export async function runSessionAgentTransition(params: Readonly<{
       // actually sent, and the read-only rebuild silently shows the full prefix
       // instead. `null` is the fresh target, which had no lower bound at all.
       returningAgentLastSeenSeqInclusive: nativeReturn?.departureSeqInclusive ?? null,
-      ...(request.handoffContext ? { handoffContext: request.handoffContext } : {}),
+      ...(effectiveHandoffContext ? { handoffContext: effectiveHandoffContext } : {}),
       ...(workspaceFacts.status === 'ok' ? { workspaceFacts } : {}),
+      ...(departingWorkState ? { workState: departingWorkState } : {}),
     }),
   };
 
@@ -967,6 +983,7 @@ export async function runSessionAgentTransition(params: Readonly<{
         updatedAtMs: nowMs,
       },
     });
+    applySessionHandoffContextToMetadata(targetMetadata, effectiveHandoffContext);
     // This projection is authoritative over the seed slot, not additive. An
     // unconsumed `replaySeedV1` left by an earlier operation is addressed to a
     // runtime that no longer exists, and leaving it in place lets the incoming

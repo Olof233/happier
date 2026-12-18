@@ -43,6 +43,10 @@ pub fn register<R: Runtime>(app: &mut App<R>) -> tauri::Result<()> {
 /// channel's registration, and failure keeps the uninstall operation retryable.
 #[cfg(desktop)]
 pub(crate) fn remove_for_uninstall(app: &AppHandle) -> Result<(), String> {
+    if crate::hidden_automation::is_enabled() {
+        crate::hidden_automation::record_intent("autostart.remove_for_uninstall.blocked", None, None);
+        return Ok(());
+    }
     let autolaunch = app.autolaunch();
     if autolaunch.is_enabled().map_err(|error| error.to_string())? {
         autolaunch.disable().map_err(|error| error.to_string())?;
@@ -60,6 +64,14 @@ pub fn follow_login_start_setting(app: &AppHandle, mode: Option<AutostartMode>) 
     let Some(start_at_login) = app_autostart_target(mode) else {
         return;
     };
+    if crate::hidden_automation::is_enabled() {
+        crate::hidden_automation::record_intent(
+            "autostart.follow_setting.blocked",
+            None,
+            Some(serde_json::json!({ "startAtLogin": start_at_login })),
+        );
+        return;
+    }
     // Use the same activity reservation as helper tasks: a late settings push must not
     // recreate the login item during or after explicit component removal.
     let Some(tasks) = app.try_state::<crate::system_tasks::SystemTasksState>() else {

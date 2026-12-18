@@ -312,4 +312,56 @@ describe('handleReadPetPreviewAsset', () => {
       errorCode: 'unsupported_source',
     });
   });
+
+  it('returns legacy SourcePet v2 preview bytes with an explicit 2288 atlas height', async () => {
+    const root = tempRoot();
+    const codexHome = join(root, 'codex-home');
+    const packagePath = join(codexHome, 'pets', 'jinzhen');
+    await mkdir(packagePath, { recursive: true });
+    const sheet = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(sheet, 0);
+    sheet.writeUInt32BE(13, 8);
+    sheet.write('IHDR', 12, 'ascii');
+    sheet.writeUInt32BE(1536, 16);
+    sheet.writeUInt32BE(2288, 20);
+    await writeFile(join(packagePath, 'pet.json'), JSON.stringify({
+      id: 'jinzhen',
+      displayName: 'Jinzhen fixture',
+      description: 'Legacy fixture',
+      spriteVersionNumber: 2,
+      spritesheetPath: 'spritesheet.png',
+    }));
+    await writeFile(join(packagePath, 'spritesheet.png'), sheet);
+
+    const { discoverCodexPets } = await import('../discovery/discoverCodexPets');
+    const { createPetPackageDiscoveryCache } = await import('../discovery/petPackageDiscoveryCache');
+    const { handleReadPetPreviewAsset } = await import('./handleReadPetAsset');
+    const discovered = await discoverCodexPets({
+      roots: [{
+        kind: 'detectedCodexHome',
+        homeKind: 'user',
+        homePath: codexHome,
+        petsPath: join(codexHome, 'pets'),
+        sourceKey: 'root:codex-home',
+      }],
+      maxPetsPerRoot: 10,
+      maxDiscoveryWallClockMs: 5_000,
+    });
+    expect(discovered.pets).toHaveLength(1);
+    expect(discovered.pets[0]?.petId).toBe('jinzhen');
+    const discoveryCache = createPetPackageDiscoveryCache();
+    discoveryCache.remember(discovered.pets);
+
+    const preview = await handleReadPetPreviewAsset({ sourceKey: discovered.pets[0]!.sourceKey }, { discoveryCache });
+
+    expect(preview).toMatchObject({
+      sourceKey: discovered.pets[0]!.sourceKey,
+      mediaType: 'image/png',
+      digest: discovered.pets[0]!.digest,
+      sizeBytes: sheet.byteLength,
+      dataBase64: sheet.toString('base64'),
+      atlasHeight: 2288,
+    });
+    expect(JSON.stringify(preview)).not.toContain('/Users/');
+  });
 });

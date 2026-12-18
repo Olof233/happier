@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createMinisignKeyPair, signMinisignMessage } from '../../packages/release-runtime/tests/minisignFixture.mjs';
+import { runHostedNodes } from '../pipeline/release/run-release-operation.mjs';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 const scriptPath = resolve(repoRoot, 'scripts/pipeline/github/promote-rolling-release.mjs');
@@ -36,7 +37,10 @@ function writeExecutable(filePath, source) {
   chmodSync(filePath, 0o755);
 }
 
-function fixture({ missingRolling = false } = {}) {
+function fixture({ missingRolling = false, product = 'server', version = '1.2.3-preview.4',
+  rollingTag = 'server-preview', opaquePayload } = {}) {
+  const sourceTag = `${product}-v${version}`;
+  const checksumProduct = `happier-${product}`;
   const root = mkdtempSync(join(tmpdir(), 'promote-rolling-release-'));
   const bin = join(root, 'bin');
   const source = join(root, 'source');
@@ -48,29 +52,37 @@ function fixture({ missingRolling = false } = {}) {
   mkdirSync(staging);
   const archivePlatform = process.platform === 'darwin' ? 'darwin' : 'linux';
   const archiveArch = process.arch === 'arm64' ? 'arm64' : 'x64';
-  const archiveName = `happier-server-v1.2.3-preview.4-${archivePlatform}-${archiveArch}.tar.gz`;
-  const aliasName = `happier-server-${archivePlatform}-${archiveArch}.tar.gz`;
-  const archiveStem = archiveName.slice(0, -'.tar.gz'.length);
-  const archiveStage = join(root, 'archive-stage');
-  const archiveRoot = join(archiveStage, archiveStem);
-  mkdirSync(archiveRoot, { recursive: true });
-  writeExecutable(
-    join(archiveRoot, 'happier-server'),
-    '#!/bin/sh\nprintf \'%s\\n\' \'1.2.3-preview.4\'\n',
-  );
-  execFileSync(
-    process.execPath,
-    [
-      nodeArchiveScript,
-      '--artifact-path', join(source, archiveName),
-      '--source-path', archiveStage,
-      '--source-name', archiveStem,
-    ],
-    { cwd: repoRoot, stdio: 'pipe' },
-  );
-  const archive = readFileSync(join(source, archiveName));
-  const checksumsName = 'checksums-happier-server-v1.2.3-preview.4.txt';
-  const checksums = `${sha256(archive)}  ${archiveName}\n`;
+  const archiveName = opaquePayload ?? `happier-server-v${version}-${archivePlatform}-${archiveArch}.tar.gz`;
+  const aliasName = archiveName.replace(`-v${version}`, '');
+  if (opaquePayload) {
+    writeFileSync(join(source, archiveName), 'opaque release payload');
+  } else {
+    const archiveStem = archiveName.slice(0, -'.tar.gz'.length);
+    const archiveStage = join(root, 'archive-stage');
+    const archiveRoot = join(archiveStage, archiveStem);
+    mkdirSync(archiveRoot, { recursive: true });
+    writeExecutable(join(archiveRoot, 'happier-server'), "#!/bin/sh\nprintf '%s\\n' '1.2.3-preview.4'\n");
+    execFileSync(process.execPath, [
+      nodeArchiveScript, '--artifact-path', join(source, archiveName),
+      '--source-path', archiveStage, '--source-name', archiveStem,
+    ], { cwd: repoRoot, stdio: 'pipe' });
+  }
+  const checksumsName = `checksums-${checksumProduct}-v${version}.txt`;
+  const payloads = [archiveName];
+  const upstream = join(root, 'release-node-mobile-build-apk');
+  if (product === 'ui-mobile') {
+    mkdirSync(upstream);
+    const build = { mode: 'local', platform: 'android', profile: 'production-apk',
+      fingerprintHash: 'b'.repeat(40), runtimeVersion: version };
+    writeFileSync(join(upstream, 'build.json'), JSON.stringify(build));
+    writeFileSync(join(upstream, 'node-result.json'), JSON.stringify({ version, sourceSha: targetSha, artifact: archiveName }));
+    writeFileSync(join(upstream, archiveName), readFileSync(join(source, archiveName)));
+    const { mode, ...nativeFingerprint } = build;
+    const fingerprintName = 'native-fingerprint-android-production-apk.json';
+    writeFileSync(join(source, fingerprintName), JSON.stringify({ version: 1, ...nativeFingerprint }, null, 2) + '\n');
+    payloads.push(fingerprintName);
+  }
+  const checksums = payloads.sort().map((name) => `${sha256(readFileSync(join(source, name)))}  ${name}\n`).join('');
   writeFileSync(join(source, checksumsName), checksums);
   writeFileSync(join(source, `${checksumsName}.minisig`), signMinisignMessage({
     message: Buffer.from(checksums, 'utf8'),
@@ -105,7 +117,7 @@ function fixture({ missingRolling = false } = {}) {
   } else {
     writeFileSync(channelRef, oldSha);
     writeFileSync(publishedState, '1');
-    writeFileSync(release1Tag, 'server-preview');
+    writeFileSync(release1Tag, rollingTag);
     writeFileSync(release1Name, 'Previous Server Preview');
   }
 
@@ -120,8 +132,20 @@ not_found() {
   exit 1
 }
 
+if [ "$1" = "release" ] && [ "$2" = "list" ]; then
+  printf '%s\\n' '${sourceTag}'
+  exit 0
+fi
+
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then
+  for destination; do :; done
+  cp -R ${JSON.stringify(upstream)} "$destination/"
+  exit 0
+fi
+
 if [ "$1" = "release" ] && [ "$2" = "view" ]; then
-  if [ "$3" = "server-preview" ] && [ ! -f ${JSON.stringify(publishedState)} ]; then exit 1; fi
+  if [ "$3" = "${sourceTag}" ] && [ "\${7:-}" = databaseId ]; then printf '55\\n'; exit 0; fi
+  if [ "$3" = "${rollingTag}" ] && [ ! -f ${JSON.stringify(publishedState)} ]; then exit 1; fi
   printf '%s\\n' "$3"
   exit 0
 fi
@@ -134,7 +158,7 @@ if [ "$1" = "release" ] && [ "$2" = "download" ]; then
     shift
   done
   mkdir -p "$destination"
-  if [ "$tag" = "server-v1.2.3-preview.4" ]; then
+  if [ "$tag" = "${sourceTag}" ]; then
     cp ${JSON.stringify(source)}/* "$destination"/
   elif [ -f ${JSON.stringify(release77Tag)} ] && [ "$(cat ${JSON.stringify(release77Tag)})" = "$tag" ] && [ ! -f ${JSON.stringify(draftState)} ]; then
     cp ${JSON.stringify(staging)}/* "$destination"/
@@ -166,7 +190,7 @@ fi
 
 if [ "$1" = "api" ]; then
   if [ "\${HAPPIER_TEST_FAIL_ROLLING_RELEASE_READ:-0}" = "1" ] \
-    && echo "$*" | grep -q "releases/tags/server-preview" \
+    && echo "$*" | grep -q "releases/tags/${rollingTag}" \
     && [ ! -f ${JSON.stringify(rollingReadFailureMarker)} ]; then
     : > ${JSON.stringify(rollingReadFailureMarker)}
     echo "gh: injected authorization failure (HTTP 401)" >&2
@@ -174,9 +198,11 @@ if [ "$1" = "api" ]; then
   fi
   case "$*" in
     *uploads.github.com*releases/77/assets*)
+      while ! mkdir ${JSON.stringify(uploadCounter + '.lock')} 2>/dev/null; do sleep 0.01; done
       count="$(cat ${JSON.stringify(uploadCounter)})"
       count=$((count + 1))
       printf '%s' "$count" > ${JSON.stringify(uploadCounter)}
+      rmdir ${JSON.stringify(uploadCounter + '.lock')}
       if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-0}" = "$count" ]; then
         echo "injected upload failure" >&2
         exit 1
@@ -212,7 +238,7 @@ if [ "$1" = "api" ]; then
       ;;
   esac
   case "$*" in
-    *git/ref/tags/server-v1.2.3-preview.4*) printf '%s\\n' ${JSON.stringify(targetSha)} ;;
+    *git/ref/tags/${sourceTag}*) printf '%s\\n' ${JSON.stringify(targetSha)} ;;
     *git/ref/tags/happier-rolling-staging-*)
       if [ -f ${JSON.stringify(stagingRef)} ]; then
         cat ${JSON.stringify(stagingRef)}
@@ -231,22 +257,22 @@ if [ "$1" = "api" ]; then
       fi
       ;;
     *git/ref/tags/happier-rolling-backup-*) if [ -f ${JSON.stringify(backupRef)} ]; then cat ${JSON.stringify(backupRef)}; else not_found; fi ;;
-    *git/ref/tags/server-preview*) if [ -f ${JSON.stringify(channelRef)} ]; then cat ${JSON.stringify(channelRef)}; else not_found; fi ;;
-    *releases/tags/happier-rolling-backup-server-preview*)
-      if [ -f ${JSON.stringify(release1Tag)} ] && [ "$(cat ${JSON.stringify(release1Tag)})" = "happier-rolling-backup-server-preview" ]; then
-        printf '{"id":1,"tag_name":"happier-rolling-backup-server-preview","name":"%s","body":"previous notes","prerelease":true,"draft":false}\\n' "$(cat ${JSON.stringify(release1Name)})"
+    *git/ref/tags/${rollingTag}*) if [ -f ${JSON.stringify(channelRef)} ]; then cat ${JSON.stringify(channelRef)}; else not_found; fi ;;
+    *releases/tags/happier-rolling-backup-${rollingTag}*)
+      if [ -f ${JSON.stringify(release1Tag)} ] && [ "$(cat ${JSON.stringify(release1Tag)})" = "happier-rolling-backup-${rollingTag}" ]; then
+        printf '{"id":1,"tag_name":"happier-rolling-backup-${rollingTag}","name":"%s","body":"previous notes","prerelease":true,"draft":false}\\n' "$(cat ${JSON.stringify(release1Name)})"
       else
         not_found
       fi
       ;;
-    *releases/tags/server-v1.2.3-preview.4*)
-      printf '{"id":55,"tag_name":"server-v1.2.3-preview.4","name":"Immutable Server","body":"","prerelease":true,"draft":false}\n'
+    *releases/tags/${sourceTag}*)
+      printf '{"id":55,"tag_name":"${sourceTag}","name":"Immutable Server","body":"","prerelease":true,"draft":false}\n'
       ;;
-    *releases/tags/server-preview*)
-      if [ -f ${JSON.stringify(release1Tag)} ] && [ "$(cat ${JSON.stringify(release1Tag)})" = "server-preview" ]; then
-        printf '{"id":1,"tag_name":"server-preview","name":"%s","body":"previous notes","prerelease":true,"draft":false}\\n' "$(cat ${JSON.stringify(release1Name)})"
-      elif [ -f ${JSON.stringify(release77Tag)} ] && [ "$(cat ${JSON.stringify(release77Tag)})" = "server-preview" ] && [ ! -f ${JSON.stringify(draftState)} ]; then
-        printf '{"id":%s,"tag_name":"server-preview","name":"Happier Server Preview","body":"Current version: 1.2.3-preview.4","prerelease":true,"draft":false}\\n' "\${HAPPIER_TEST_PUBLISHED_RELEASE_ID:-77}"
+    *releases/tags/${rollingTag}*)
+      if [ -f ${JSON.stringify(release1Tag)} ] && [ "$(cat ${JSON.stringify(release1Tag)})" = "${rollingTag}" ]; then
+        printf '{"id":1,"tag_name":"${rollingTag}","name":"%s","body":"previous notes","prerelease":true,"draft":false}\\n' "$(cat ${JSON.stringify(release1Name)})"
+      elif [ -f ${JSON.stringify(release77Tag)} ] && [ "$(cat ${JSON.stringify(release77Tag)})" = "${rollingTag}" ] && [ ! -f ${JSON.stringify(draftState)} ]; then
+        printf '{"id":%s,"tag_name":"${rollingTag}","name":"Happier Server Preview","body":"Current version: 1.2.3-preview.4","prerelease":true,"draft":false}\\n' "\${HAPPIER_TEST_PUBLISHED_RELEASE_ID:-77}"
       else
         not_found
       fi
@@ -254,11 +280,11 @@ if [ "$1" = "api" ]; then
     *"releases?per_page=100"*)
       if echo "$*" | grep -q 'startswith'; then
         if [ -f ${JSON.stringify(staleOtherDraftState)} ]; then
-          printf '88\\thappier-rolling-staging-server-preview-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n'
+          printf '88\\thappier-rolling-staging-${rollingTag}-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n'
         fi
       elif [ "\${HAPPIER_TEST_DELAY_DRAFT_VISIBILITY:-0}" != "1" ] \
         && [ -f ${JSON.stringify(draftState)} ] \
-        && echo "$*" | grep -q "server-preview"; then
+        && echo "$*" | grep -q "${rollingTag}"; then
         printf '%s\\n' "77"
       fi
       ;;
@@ -325,33 +351,41 @@ if [ "$1" = "api" ]; then
         if [ "$draft_value" = "false" ]; then : > ${JSON.stringify(publishedState)}; rm -f ${JSON.stringify(draftState)}; fi
         if [ "$draft_value" = "true" ]; then : > ${JSON.stringify(draftState)}; fi
       else
-        case "$*" in
-          *"@tsv"*) for file in ${JSON.stringify(staging)}/*; do [ -e "$file" ] || continue; name="$(basename "$file")"; printf '77-%s\\t%s\\n' "$name" "$name"; done ;;
-          *) printf '{"id":77,"tag_name":"%s","name":"staging","body":"","prerelease":true,"draft":%s}\\n' "$(cat ${JSON.stringify(release77Tag)})" "$([ -f ${JSON.stringify(draftState)} ] && echo true || echo false)" ;;
-        esac
+        printf '{"id":77,"tag_name":"%s","name":"staging","body":"","prerelease":true,"draft":%s,"assets":[' "$(cat ${JSON.stringify(release77Tag)})" "$([ -f ${JSON.stringify(draftState)} ] && echo true || echo false)"
+        separator=""
+        for file in ${JSON.stringify(staging)}/*; do
+          [ -e "$file" ] || continue
+          name="$(basename "$file")"
+          printf '%s{"id":"77-%s","name":"%s"' "$separator" "$name" "$name"
+          if [ "\${HAPPIER_TEST_ASSET_DIGESTS:-0}" = "1" ]; then
+            digest="$(openssl dgst -sha256 -r "$file")"
+            printf ',"digest":"sha256:%s"' "\${digest%% *}"
+          fi
+          printf '}'
+          separator=","
+        done
+        printf ']}\n'
       fi
       ;;
     *releases/55*)
-      if echo "$*" | grep -q '@tsv'; then
-        count="$(cat ${JSON.stringify(sourceAssetReadCounter)})"; count=$((count + 1)); printf '%s' "$count" > ${JSON.stringify(sourceAssetReadCounter)}
-        first=1
-        for file in ${JSON.stringify(source)}/*; do
-          [ -e "$file" ] || continue
-          name="$(basename "$file")"
-          prefix=55
-          if [ "\${HAPPIER_TEST_SWAP_SOURCE_ASSET_ID:-0}" = "1" ] && [ "$count" -gt 1 ] && [ "$first" = "1" ]; then prefix=56; fi
-          printf '%s-%s\t%s\n' "$prefix" "$name" "$name"
-          first=0
-        done
-      else
-        printf '{"id":55,"tag_name":"server-v1.2.3-preview.4","name":"Immutable Server","body":"","prerelease":true,"draft":false}\n'
-      fi
+      count="$(cat ${JSON.stringify(sourceAssetReadCounter)})"; count=$((count + 1)); printf '%s' "$count" > ${JSON.stringify(sourceAssetReadCounter)}
+      printf '{"id":55,"tag_name":"${sourceTag}","name":"Immutable Server","body":"","prerelease":true,"draft":false,"assets":['
+      separator=""
+      for file in ${JSON.stringify(source)}/*; do
+        [ -e "$file" ] || continue
+        name="$(basename "$file")"
+        prefix=55
+        if [ "\${HAPPIER_TEST_SWAP_SOURCE_ASSET_ID:-0}" = "1" ] && [ "$count" -gt 1 ] && [ -z "$separator" ]; then prefix=56; fi
+        printf '%s{"id":"%s-%s","name":"%s"}' "$separator" "$prefix" "$name" "$name"
+        separator=","
+      done
+      printf ']}\n'
       ;;
     *releases/88*)
       if echo "$*" | grep -q -- "-X DELETE"; then
         rm -f ${JSON.stringify(staleOtherDraftState)}
       elif [ -f ${JSON.stringify(staleOtherDraftState)} ]; then
-        printf '{"id":88,"tag_name":"happier-rolling-staging-server-preview-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"old staging","body":"","prerelease":true,"draft":true}\n'
+        printf '{"id":88,"tag_name":"happier-rolling-staging-${rollingTag}-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"old staging","body":"","prerelease":true,"draft":true}\n'
       else
         not_found
       fi
@@ -367,8 +401,6 @@ if [ "$1" = "api" ]; then
         [ -n "$name" ] && printf '%s' "$name" > ${JSON.stringify(release1Name)}
       elif echo "$*" | grep -q -- "-X DELETE"; then
         rm -f ${JSON.stringify(release1Tag)} ${JSON.stringify(release1Name)} ${JSON.stringify(rolling)}/*
-      elif echo "$*" | grep -q '@tsv'; then
-        for file in ${JSON.stringify(rolling)}/*; do [ -e "$file" ] || continue; name="$(basename "$file")"; printf '1-%s\\t%s\\n' "$name" "$name"; done
       else
         if [ ! -f ${JSON.stringify(release1Tag)} ] \
           && [ "\${HAPPIER_TEST_FAIL_DELETE_CONFIRM_READ:-0}" = "1" ] \
@@ -378,7 +410,15 @@ if [ "$1" = "api" ]; then
           exit 1
         fi
         [ -f ${JSON.stringify(release1Tag)} ] || not_found
-        printf '{"id":1,"tag_name":"%s","name":"%s","body":"previous notes","prerelease":true,"draft":false}\\n' "$(cat ${JSON.stringify(release1Tag)})" "$(cat ${JSON.stringify(release1Name)})"
+        printf '{"id":1,"tag_name":"%s","name":"%s","body":"previous notes","prerelease":true,"draft":false,"assets":[' "$(cat ${JSON.stringify(release1Tag)})" "$(cat ${JSON.stringify(release1Name)})"
+        separator=""
+        for file in ${JSON.stringify(rolling)}/*; do
+          [ -e "$file" ] || continue
+          name="$(basename "$file")"
+          printf '%s{"id":"1-%s","name":"%s"}' "$separator" "$name" "$name"
+          separator=","
+        done
+        printf ']}\n'
       fi
       ;;
     *"-X POST repos/test/test/git/refs "*)
@@ -388,7 +428,7 @@ if [ "$1" = "api" ]; then
         shift
       done
       case "$ref" in
-        server-preview) printf '%s' "$sha" > ${JSON.stringify(channelRef)} ;;
+        ${rollingTag}) printf '%s' "$sha" > ${JSON.stringify(channelRef)} ;;
         happier-rolling-staging-*) printf '%s' "$sha" > ${JSON.stringify(stagingRef)} ;;
         happier-rolling-backup-*) printf '%s' "$sha" > ${JSON.stringify(backupRef)} ;;
       esac
@@ -397,7 +437,7 @@ if [ "$1" = "api" ]; then
       tag="\${4##*/}"; sha=""
       while [ "$#" -gt 0 ]; do case "$1" in sha=*) sha="\${1#sha=}" ;; esac; shift; done
       case "$tag" in
-        server-preview) printf '%s' "$sha" > ${JSON.stringify(channelRef)} ;;
+        ${rollingTag}) printf '%s' "$sha" > ${JSON.stringify(channelRef)} ;;
         happier-rolling-staging-*) printf '%s' "$sha" > ${JSON.stringify(stagingRef)} ;;
         happier-rolling-backup-*) printf '%s' "$sha" > ${JSON.stringify(backupRef)} ;;
       esac
@@ -405,7 +445,7 @@ if [ "$1" = "api" ]; then
     *"-X DELETE repos/test/test/git/refs/tags/"*)
       tag="\${4##*/}"
       case "$tag" in
-        server-preview) rm -f ${JSON.stringify(channelRef)} ;;
+        ${rollingTag}) rm -f ${JSON.stringify(channelRef)} ;;
         happier-rolling-staging-*)
           if [ "\${HAPPIER_TEST_STALE_DELETE_CONFIRM_READS:-0}" -gt 0 ] && [ -f ${JSON.stringify(stagingRef)} ]; then
             cp ${JSON.stringify(stagingRef)} ${JSON.stringify(staleStagingRef)}
@@ -428,6 +468,8 @@ exit 2
   return {
     root,
     bin,
+    source,
+    checksumsName,
     archiveName,
     aliasName,
     log,
@@ -467,6 +509,81 @@ test('rolling promotion dry-run shows private staging and whole-release backup c
   assert.match(output, /happier-rolling-staging-server-preview-/);
   assert.match(output, /happier-rolling-backup-server-preview/);
   assert.doesNotMatch(output, /releases\/assets\//);
+});
+
+for (const { id, environment, product, version, rollingTag, opaquePayload } of [
+  { id: 'server:promote', environment: 'preview', product: 'server', version: '1.2.3-preview.4', rollingTag: 'server-preview' },
+  { id: 'desktop:promote', environment: 'production', product: 'ui-desktop', version: '1.2.3',
+    rollingTag: 'ui-desktop-stable', opaquePayload: 'happier-ui-desktop-v1.2.3-linux-x86_64.AppImage' },
+  { id: 'mobile:publish-apk', environment: 'production', product: 'ui-mobile', version: '1.2.3',
+    rollingTag: 'ui-mobile-stable', opaquePayload: 'happier-production-android-v1.2.3.apk' },
+]) test(`the hosted ${id} verifies its candidate from a fresh trusted tree`, async (t) => {
+  const state = fixture({ product, version, rollingTag, opaquePayload });
+  const nodeProduct = id.split(':')[0];
+  t.after(() => rmSync(state.root, { recursive: true, force: true }));
+  const control = join(state.root, 'control');
+  const archive = join(state.root, 'control.tar');
+  mkdirSync(control);
+  execFileSync('git', ['archive', '--output', archive, 'HEAD', 'package.json', 'yarn.lock', 'scripts',
+    '.github/actions/bootstrap-minisign', 'apps/stack/scripts', 'apps/ui/package.json',
+    'apps/ui/eas.json', 'apps/ui/appVariantConfig.cjs', 'apps/cli/package.json', 'apps/server/package.json',
+    // The installer selects its dependency closure from these manifests.
+    'packages'], { cwd: repoRoot });
+  execFileSync('tar', ['-xf', archive, '-C', control]);
+  writeFileSync(join(control, 'scripts/release/installers/happier-release.pub'), signingKey.pubkeyFile);
+  // Only the signing command is substituted. The verifier still checks the exact checksum bytes and signature.
+  writeExecutable(join(state.bin, 'minisign'), product === 'ui-mobile' ? `#!/bin/sh
+set -eu
+[ "$1" = -S ] && [ "$4" = -m ] && [ "$6" = -x ]
+cmp "$5" ${JSON.stringify(join(state.source, state.checksumsName))}
+cp ${JSON.stringify(join(state.source, state.checksumsName + '.minisig'))} "$7"
+` : '#!/bin/sh\nexit 1\n');
+  const keyFile = join(state.root, 'signing-key');
+  writeFileSync(keyFile, 'fixture signing key');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: control, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init');
+  git('add', '.');
+  git('commit', '-m', 'trusted control fixture');
+  const requestFile = join(state.root, 'admitted-node.json');
+  writeFileSync(requestFile, JSON.stringify({
+    controlSha: git('rev-parse', 'HEAD'), sourceSha: targetSha, repository: 'test/test',
+    environment, entry: 'node', versions: { [nodeProduct]: version }, baseVersions: { [nodeProduct]: '1.2.3' },
+    nodes: [id], upstream: product === 'ui-mobile' ? { 'mobile:build-apk': 21 } : {},
+  }));
+  const operationDir = join(state.root, 'operation');
+  const originalEnv = process.env;
+  t.after(() => { process.env = originalEnv; });
+  process.env = { ...originalEnv, GH_TOKEN: 'fixture', MINISIGN_SECRET_KEY: keyFile,
+    PATH: `${state.bin}:${originalEnv.PATH}`, TMPDIR: state.root };
+  await runHostedNodes({ repoRoot: control, requestFile, operationDir });
+  const result = JSON.parse(readFileSync(join(operationDir, 'results', `release-node-${id.replace(':', '-')}`, 'node-result.json'), 'utf8'));
+  assert.equal(result.sourceSha, targetSha);
+  assert.equal(result.version, version);
+  assert.equal(readFileSync(state.channelRef, 'utf8'), targetSha);
+});
+
+test('rolling promotion checks staging digests and keeps the predecessor when an alias digest differs', async (t) => {
+  for (const corrupt of [false, true]) {
+    await t.test(corrupt ? 'different alias digest' : 'matching digests', () => {
+      const fixtureState = fixture();
+      try {
+        const result = spawnSync(process.execPath, args(), {
+          cwd: repoRoot, encoding: 'utf8',
+          env: {
+            ...process.env, PATH: `${fixtureState.bin}:${process.env.PATH ?? ''}`,
+            HAPPIER_TEST_ASSET_DIGESTS: '1', HAPPIER_TEST_CORRUPT_ALIAS: String(Number(corrupt)),
+          },
+        });
+        assert.equal(result.status, Number(corrupt), result.stderr);
+        assert.equal(readFileSync(fixtureState.channelRef, 'utf8'), corrupt ? oldSha : targetSha);
+        assert.doesNotMatch(readFileSync(fixtureState.log, 'utf8'), /releases\/assets\/77-/);
+        if (corrupt) assert.match(result.stderr, /differs from the authorized bytes/);
+      } finally {
+        rmSync(fixtureState.root, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 test('rolling promotion removes an abandoned staging draft from an older target SHA', () => {
@@ -564,7 +681,7 @@ test('rolling promotion audits release assets without buffering their bytes in t
 
 for (const [tamper, failure] of [
   ['ALIAS', /differs from immutable source bytes:/],
-  ['SIGNATURE', /signature verification failed/],
+  ['SIGNATURE', /differs from immutable source bytes: checksums-happier-server-v1\.2\.3-preview\.4\.txt\.minisig/],
 ]) {
   test(`rolling promotion rejects staged ${tamper.toLowerCase()} tampering before changing the predecessor`, () => {
     const testFixture = fixture();
@@ -591,6 +708,37 @@ for (const [tamper, failure] of [
     }
   });
 }
+
+test('rolling promotion verifies the immutable envelope once when the draft lacks digests', (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const probe = join(f.root, 'verification-count.mjs');
+  const log = join(f.root, 'verification-count');
+  // Count process launches while running the real verifier against the signed fixture.
+  writeFileSync(probe, `
+import childProcess from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const run = childProcess.execFileSync;
+childProcess.execFileSync = (command, args, options) => {
+  if (args?.[0] === 'scripts/pipeline/release/verify-artifacts.mjs') {
+    appendFileSync(${JSON.stringify(log)}, 'verify\\n');
+  }
+  return run(command, args, options);
+};
+syncBuiltinESMExports();
+`);
+  const result = spawnSync(process.execPath, ['--import', probe, ...args()], {
+    cwd: repoRoot,
+    env: { ...process.env, PATH: `${f.bin}:${process.env.PATH ?? ''}`, HAPPIER_TEST_ASSET_DIGESTS: '0' },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(f.channelRef, 'utf8'), targetSha);
+  assert.match(readFileSync(f.log, 'utf8'), /releases\/assets\/77-/);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['verify']);
+});
 
 test('rolling promotion settles the audited draft identity without downloading published assets again', () => {
   const testFixture = fixture();
@@ -824,7 +972,7 @@ test('rolling promotion retries a transient GitHub asset upload connectivity fai
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 5, 'the first asset upload should retry exactly once');
+    assert.equal(uploadCalls.length, 5, 'one asset upload should retry exactly once');
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }
@@ -851,7 +999,7 @@ test('rolling promotion retries an upload whose HTTP/2 stream GitHub refused', (
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 5, 'the first asset upload should retry exactly once');
+    assert.equal(uploadCalls.length, 5, 'one asset upload should retry exactly once');
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }
@@ -875,7 +1023,7 @@ test('rolling promotion outlasts four consecutive GitHub asset upload connection
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 8, 'the first asset should recover on attempt five before the remaining three uploads');
+    assert.equal(uploadCalls.length, 8, 'four transient failures should be retried before publication');
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }
@@ -903,7 +1051,9 @@ test('rolling promotion keeps repeated GitHub upload connection retries bounded'
     const uploadCalls = readFileSync(testFixture.log, 'utf8')
       .split('\n')
       .filter((line) => line.includes('uploads.github.com'));
-    assert.equal(uploadCalls.length, 8);
+    const uploadsByAsset = Map.groupBy(uploadCalls, (line) => /[?&]name=([^ ]+)/u.exec(line)?.[1]);
+    assert.equal(uploadsByAsset.size, 4);
+    for (const attempts of uploadsByAsset.values()) assert.equal(attempts.length, 8);
   } finally {
     rmSync(testFixture.root, { recursive: true, force: true });
   }

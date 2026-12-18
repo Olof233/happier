@@ -18,6 +18,8 @@ export type DesktopTrayLabels = Readonly<{
     open: string;
     openInHappier: string;
     settings: string;
+    trayPetShow: string;
+    trayPetHide: string;
     startAtLogin: string;
     /** The plain Quit while the login-start setting is unknown. */
     quit: string;
@@ -104,6 +106,8 @@ export function buildDesktopTrayLabels(t: Translate): DesktopTrayLabels {
         open: t('settingsDesktop.trayOpen'),
         openInHappier: t('settingsDesktop.trayOpenInHappier'),
         settings: t('settingsDesktop.traySettings'),
+        trayPetShow: t('desktopLocalWorkspace.trayPetShow'),
+        trayPetHide: t('desktopLocalWorkspace.trayPetHide'),
         startAtLogin: t('settingsDesktop.trayStartAtLogin'),
         quit: t('settingsDesktop.trayQuit'),
         quitKeepServices: t('settingsDesktop.trayQuitKeepServices'),

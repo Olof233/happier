@@ -333,7 +333,7 @@ describe('handleDiscoverPets', () => {
     expect(discoveryCache.get(imported.importedPet.sourceKey)?.mediaType).toBe('image/webp');
   });
 
-  it('keeps local discover/import/forget/preview handlers usable without a server companion feature decision', async () => {
+  it('denies discover/import/forget/preview when the companion feature contract is disabled', async () => {
     const { createPetPackageDiscoveryCache } = await import('../discovery/petPackageDiscoveryCache');
     const { handleImportLocalPetPackage } = await import('./handleImportPetPackage');
     const { handleForgetLocalPetPackage } = await import('./handleForgetLocalPetPackage');
@@ -341,30 +341,27 @@ describe('handleDiscoverPets', () => {
     const mod = await loadRpcModule();
     const discoveryCache = createPetPackageDiscoveryCache();
 
-    await expect(mod.handleDiscoverPets({}, { discoveryCache, companionFeatureEnabled: false })).resolves.toMatchObject({
-      ok: true,
-    });
-    await expect(handleImportLocalPetPackage({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
-      discoveryCache,
-      companionFeatureEnabled: false,
-    })).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'not_found',
-    });
-    await expect(handleForgetLocalPetPackage({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
-      discoveryCache,
-      companionFeatureEnabled: false,
-    })).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'not_found',
-    });
-    await expect(handleReadPetPreviewAsset({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
-      discoveryCache,
-      companionFeatureEnabled: false,
-    })).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'not_found',
-    });
+    for (const result of await Promise.all([
+      mod.handleDiscoverPets({}, { discoveryCache, companionFeatureEnabled: false }),
+      handleImportLocalPetPackage({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
+        discoveryCache,
+        companionFeatureEnabled: false,
+      }),
+      handleForgetLocalPetPackage({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
+        discoveryCache,
+        companionFeatureEnabled: false,
+      }),
+      handleReadPetPreviewAsset({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
+        discoveryCache,
+        companionFeatureEnabled: false,
+      }),
+    ])) {
+      expect(result).toEqual({
+        ok: false,
+        errorCode: 'feature_disabled',
+        error: 'pets.companion is disabled.',
+      });
+    }
   });
 
   it('rejects import requests that supply package paths instead of daemon source keys', async () => {

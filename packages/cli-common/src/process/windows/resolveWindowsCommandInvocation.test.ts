@@ -53,7 +53,9 @@ describe('resolveWindowsCommandInvocation', () => {
             writeFileSync(shim, script);
             const env = { PATH: root, PATHEXT: '.CMD;.EXE' };
             const { resolveWindowsCommandOnPath, resolveWindowsCommandInvocation } = await import('./resolveWindowsCommandInvocation.js');
-            expect(resolveWindowsCommandOnPath('claude', env)).toBe(shim);
+            // PATHEXT casing determines the returned path spelling; on case-insensitive
+            // volumes the same fixture file resolves as either .cmd or .CMD.
+            expect(resolveWindowsCommandOnPath('claude', env)?.toLowerCase()).toBe(shim.toLowerCase());
             expect(resolveWindowsCommandInvocation({ command: shim, args: ['test'], env }).command).toBe('cmd.exe');
         },
     );

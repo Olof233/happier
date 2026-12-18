@@ -31,6 +31,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
       env,
       permissionHandler: opts.permissionHandler,
       permissionMode,
+      ...(opts.nativePermissions ? { nativePermissions: true } : {}),
     });
   }
 

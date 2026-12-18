@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { reduceUiDeploymentFreshness, type UiDeploymentFreshnessState } from './uiDeploymentFreshness';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 /**
  * One freshness check for the whole web app (the S-3 rule applied to the web build): every surface
@@ -13,7 +14,7 @@ let started = false;
 const listeners = new Set<() => void>();
 
 async function checkDeploymentFreshness(): Promise<void> {
-    if (Platform.OS !== 'web' || typeof globalThis.fetch !== 'function') return;
+    if (isDesktopLocalMode() || Platform.OS !== 'web' || typeof globalThis.fetch !== 'function') return;
     try {
         const response = await globalThis.fetch('/.well-known/happier-ui-deployment', { cache: 'no-store', credentials: 'same-origin' });
         if (!response.ok || response.status === 204) return;
@@ -28,7 +29,7 @@ async function checkDeploymentFreshness(): Promise<void> {
 }
 
 function start(): void {
-    if (started || Platform.OS !== 'web') return;
+    if (started || isDesktopLocalMode() || Platform.OS !== 'web') return;
     started = true;
     void checkDeploymentFreshness();
     apiSocket.onReconnected(() => void checkDeploymentFreshness());

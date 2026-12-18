@@ -145,21 +145,17 @@ release workflow dispatch.
 
 npm trusted publishing validates the top-level caller of the reusable npm
 workflow. Individual and combined operations use the `release.yml` top-level
-caller with `release-shared` for every published npm package; the reusable
-`release-channel.yml` is not that identity. Verify registry-side configuration
+caller with `release-shared` for every published npm package. Verify registry-side configuration
 at the release boundary. The retired combined wrapper remains a historical
 resume origin. An `ENEEDAUTH` cluster across otherwise-authorized publisher jobs is a
 configuration failure to verify at that boundary, not a reason to add a
 long-lived npm token.
 
-TestFlight is a best-effort asynchronous projection. The native workflow owns
-building/submitting the exact candidate; it then hands the exact EAS build id or
-local IPA build identity to the existing `retry_testflight_distribution` action,
-which runs from the current trusted control checkout. Do not keep the parent
-release waiting for App Store processing, start a second iOS build to retry group
-attachment, or run a new control flag from an older candidate checkout. Inspect
-and rerun only the reconciliation action when Apple processing or group
-attachment fails.
+TestFlight runs asynchronously at `mobile:testflight` using the build identity
+recorded at submission. Resume that node from the original release operation
+when Apple processing or group attachment fails. For a build from before the
+release graph, use `build-ui-mobile-local.yml` and its
+`retry_testflight_distribution` action with the existing build identity.
 
 ## Preserve issue availability evidence
 

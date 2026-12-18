@@ -117,9 +117,14 @@ installRootLayoutRouteCommonModuleMocks({
     },
 });
 
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ isAuthenticated: true, refreshFromActiveServer: vi.fn(async () => {}) }),
-}));
+vi.mock('@/auth/context/AuthContext', () => {
+    const auth = { isAuthenticated: true, refreshFromActiveServer: vi.fn(async () => {}) };
+    return {
+        useAuth: () => auth,
+        useOptionalAuth: () => auth,
+        getCurrentAuth: () => auth,
+    };
+});
 
 vi.mock('@/auth/routing/authRouting', () => ({
     isPublicRouteForUnauthenticated: () => true,

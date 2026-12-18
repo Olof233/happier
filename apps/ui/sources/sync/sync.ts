@@ -227,6 +227,7 @@ import { initializeTracking, trackLogout } from '@/track';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { RevenueCat } from './domains/purchases';
 import { getActiveServerSnapshot } from './domains/server/serverRuntime';
 import {
@@ -4127,6 +4128,12 @@ class Sync {
 
     applySettings = (delta: Partial<Settings>, options?: { source?: SettingsAnalyticsSource; durability?: 'immediate';
         themeProfileMigration?: import('@/theme/profiles/themeProfileTypes').ThemeProfileMigrationIntent }) => {
+        if (isDesktopLocalMode()) {
+            // Desktop local mode has no account to sync settings to: persist device preferences
+            // directly and never queue pending server writes or emit account-sync work.
+            storage.getState().applySettingsLocal(delta);
+            return;
+        }
         applySettingsLocalDelta({
             delta,
             settingsSecretsKey: this.settingsSecretsKey,

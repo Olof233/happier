@@ -85,9 +85,17 @@ describe('handleInspectLocalDirectoryPetPackage', () => {
     const metadata = await sharp(previewBytes).metadata();
     expect({ width: metadata.width, height: metadata.height }).toEqual({ width: 1536, height: 1872 });
 
-    const imported = await handleImportLocalPetPackage(
+    await expect(handleImportLocalPetPackage(
       { sourceKey: inspected.package.sourceKey },
       { discoveryCache, managedRoot, companionFeatureEnabled: false },
+    )).resolves.toEqual({
+      ok: false,
+      errorCode: 'feature_disabled',
+      error: 'pets.companion is disabled.',
+    });
+    const imported = await handleImportLocalPetPackage(
+      { sourceKey: inspected.package.sourceKey },
+      { discoveryCache, managedRoot },
     );
     expect(imported).toMatchObject({
       importedPet: {

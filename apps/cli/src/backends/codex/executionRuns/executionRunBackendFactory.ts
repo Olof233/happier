@@ -91,9 +91,10 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
     );
   }
 
+  const spawnPermissionOptions = opts.nativePermissions ? {} : { permissionMode };
   const shouldUseMcp = transport === 'mcp' || (() => {
     try {
-      const spawnSpec = resolveCodexAcpSpawn({ permissionMode, env });
+      const spawnSpec = resolveCodexAcpSpawn({ ...spawnPermissionOptions, env });
       return !validateCodexAcpSpawnAvailability(spawnSpec, { env }).ok;
     } catch {
       return true;
@@ -108,6 +109,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
       modelId: opts.modelId,
       ...(reasoningEffort ? { reasoningEffort } : {}),
       permissionMode,
+      permissionHandler: opts.permissionHandler,
     });
   }
 
@@ -117,7 +119,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
       reasoningSummary,
       env,
       permissionHandler: opts.permissionHandler,
-      permissionMode,
+      ...spawnPermissionOptions,
     }).backend,
     {
       ...(opts.modelId ? { modelId: opts.modelId } : {}),

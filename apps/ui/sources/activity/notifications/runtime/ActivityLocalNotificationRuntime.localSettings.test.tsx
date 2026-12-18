@@ -41,6 +41,7 @@ describe('ActivityLocalNotificationRuntime local settings subscriptions', () => 
         getStorage().setState({ profileScope: { serverId: profile.id, accountId: 'account-1' } });
         getStorage().getState().applyLocalSettings({
             localNotificationsEnabled: true,
+            desktopLocalNotificationsEnabled: true,
             localNotificationsShowReady: true,
             localNotificationsShowReadyMessageText: true,
             localNotificationsShowPendingPermissionRequests: true,

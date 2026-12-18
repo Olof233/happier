@@ -37,7 +37,10 @@ test('unread completed capsules persist while archives and manual ends stay excl
  const done=session('done','completed',100),running=session('active'),archived=session('archived','completed'),manual=session('manual','completed');
  const monitor=withManualEnd(defaultMonitoring(),manual,1001);
  const waiting=session('waiting','waiting');
- assert.deepEqual(capsuleConversations([source],[done,running,archived,manual,waiting,session('failed','failed')],monitor,1001,{}, {[archived.id]:true},establishBaseline(defaultExperience(),[])),[waiting,running,done]);
+ const capsules=capsuleConversations([source],[done,running,archived,manual,waiting,session('failed','failed')],monitor,1001,{}, {[archived.id]:true},establishBaseline(defaultExperience(),[]));
+ assert.ok(capsules.includes(waiting));assert.ok(capsules.includes(running));assert.ok(capsules.includes(done));
+ assert.ok(capsules.some(item=>item.kind==='failed'),'unread failed conversations are not swallowed');
+ assert.ok(!capsules.some(item=>item.id===archived.id||item.id===manual.id),'archived and manually ended conversations stay excluded');
 });
 
 test('capsules surface conversations needing user action first, including live waiting reports, but not in the running count',()=>{

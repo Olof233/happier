@@ -134,6 +134,80 @@ describe('workspaceHandoffFacts', () => {
     expect(facts.truncated).toBe(true);
   });
 
+
+  it('records the workspace path and refuses attribution after the workspace directory changes', async () => {
+    const root = await createRepo();
+    await mkdir(join(root, 'changed-dir'));
+    await writeFile(join(root, 'changed-dir', 'tracked.txt'), 'changed dir file\n');
+    const baseline = await captureWorkspaceGitBaseline({ workspacePath: root });
+    expect(baseline?.workspacePath).toBe(root);
+    const facts = await collectWorkspaceHandoffFacts({
+      workspacePath: join(root, 'changed-dir'),
+      baseline,
+    });
+    expect(facts.status).toBe('ok');
+    if (facts.status !== 'ok') throw new Error('expected ok facts');
+    expect(facts.baseline).toEqual({ available: false, reason: 'workspace_changed' });
+  });
+
+  it('captures more than 200 baseline paths instead of misclassifying omitted old files as new', async () => {
+    const root = await createRepo();
+    for (let index = 0; index < 220; index += 1) {
+      await writeFile(join(root, `old-${String(index).padStart(3, '0')}.txt`), 'old\n');
+    }
+    const baseline = await captureWorkspaceGitBaseline({ workspacePath: root });
+    expect(baseline?.untracked).toHaveLength(220);
+    expect(baseline?.truncated).toBeUndefined();
+
+    await writeFile(join(root, 'added-after.txt'), 'new\n');
+    const facts = await collectWorkspaceHandoffFacts({ workspacePath: root, baseline });
+    expect(facts.status).toBe('ok');
+    if (facts.status !== 'ok') throw new Error('expected ok facts');
+    expect(facts.baseline.available).toBe(true);
+    if (!facts.baseline.available) throw new Error('expected baseline comparison');
+    expect(facts.baseline.preExisting?.untracked.count).toBe(220);
+    expect(facts.baseline.changedSinceBaseline?.untracked.count).toBe(1);
+    expect(facts.baseline.changedSinceBaseline?.untracked.files).toEqual(['added-after.txt']);
+  });
+
+  it('marks a baseline beyond the 500-path bound truncated and withholds attribution', async () => {
+    const statusOutput = Array.from({ length: 600 }, (_, index) => `?? old-${index}.txt\0`).join('');
+    const runGit = async (args: readonly string[]) => {
+      if (args[0] === 'rev-parse' && args[1] === '--is-inside-work-tree') return { ok: true as const, stdout: 'true\n' };
+      if (args[0] === 'rev-parse' && args[1] === '--verify') return { ok: true as const, stdout: 'abcdef1234567890\n' };
+      if (args[0] === 'status') return { ok: true as const, stdout: statusOutput };
+      return { ok: false as const, reason: 'unavailable' as const };
+    };
+    const baseline = await captureWorkspaceGitBaseline({ workspacePath: '/fake/repo', runGit });
+    expect(baseline?.truncated).toBe(true);
+    expect(baseline?.untracked).toHaveLength(500);
+    const facts = await collectWorkspaceHandoffFacts({ workspacePath: '/fake/repo', baseline, runGit });
+    expect(facts.status).toBe('ok');
+    if (facts.status !== 'ok') throw new Error('expected ok facts');
+    expect(facts.baseline).toEqual({ available: false, reason: 'baseline_truncated' });
+  });
+
+  it('records no HEAD honestly for a Git repository without commits', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-workspace-no-head-'));
+    roots.push(root);
+    await git(root, ['init', '-q']);
+    await writeFile(join(root, 'first.txt'), 'untracked\n');
+    const baseline = await captureWorkspaceGitBaseline({ workspacePath: root });
+    expect(baseline?.head).toBeNull();
+    await writeFile(join(root, 'added-after.txt'), 'new\n');
+    const facts = await collectWorkspaceHandoffFacts({ workspacePath: root, baseline });
+    expect(facts.status).toBe('ok');
+    if (facts.status !== 'ok') throw new Error('expected ok facts');
+    expect(facts.head).toBeNull();
+    expect(facts.baseline).toMatchObject({
+      available: true,
+      headBefore: null,
+      headChanged: false,
+      preExisting: { untracked: { count: 1, files: ['first.txt'] } },
+      changedSinceBaseline: { untracked: { count: 1, files: ['added-after.txt'] } },
+    });
+  });
+
   it('validates stored baseline metadata strictly', () => {
     expect(readWorkspaceGitBaselineV1({ v: 1, head: null, staged: [], unstaged: [], untracked: [] })).not.toBeNull();
     expect(readWorkspaceGitBaselineV1({ v: 1, head: 'abc', staged: 'bad' })).toBeNull();

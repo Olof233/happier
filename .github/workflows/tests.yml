@@ -10,8 +10,6 @@ on:
       - preview
       - main
       - hotfix/**
-  schedule:
-    - cron: "43 4 * * *"
   workflow_call:
     inputs:
       artifact_namespace:
@@ -24,11 +22,6 @@ on:
         required: false
         default: false
         type: boolean
-      runner_pool:
-        description: "Runner pool for approved non-secret Linux test lanes"
-        required: false
-        default: github
-        type: string
       run_ui_e2e:
         required: false
         default: false
@@ -215,9 +208,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}
+  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
   # A running push CI always finishes so a busy branch still gets a result. GitHub keeps
   # one pending run per group, so a newer push replaces only the waiting run.
+  # A rerun gets its own group: a replaced rerun creates no jobs and can't be retried.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -237,35 +231,45 @@ jobs:
     outputs:
       run_self_host_schtasks: ${{ steps.pre_release.outputs.run_self_host_schtasks }}
       run_packaged_cli: ${{ steps.pre_release.outputs.run_packaged_cli }}
+      packaged_cli_matrix: ${{ steps.pre_release.outputs.packaged_cli_matrix }}
       run_mobile_native: ${{ steps.pre_release.outputs.run_mobile_native }}
+      mobile_native_matrix: ${{ steps.pre_release.outputs.mobile_native_matrix }}
       # The planner alone admits notes/version deltas against an exact full-source
       # baseline. The child still validates note projections and production builds.
       notes_only: ${{ steps.notes.outputs.notes_only }}
       notes_base_sha: ${{ steps.notes.outputs.notes_base_sha }}
       notes_base_run_id: ${{ steps.notes.outputs.notes_base_run_id }}
-      run_ui: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' ) }}
-      run_server: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server == 'true' || steps.unmatched.outputs.server == 'true' ) }}
-      run_cli: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli == 'true' || steps.unmatched.outputs.cli == 'true' ) }}
-      run_stack: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' ) }}
-      run_shared_packages: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.unmatched.outputs.shared_packages == 'true' ) }}
-      run_build_smoke: ${{ (github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.changed == 'true' }}
-      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' ) }}
+      affected_base_sha: ${{ steps.affected.outputs.affected_base_sha }}
+      affected_base_run_id: ${{ steps.affected.outputs.affected_base_run_id }}
+      inherited_lanes: ${{ steps.affected.outputs.inherited_lanes }}
+      run_ui: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_ui == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' )) }}
+      run_server: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_server == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server == 'true' || steps.unmatched.outputs.server == 'true' )) }}
+      run_cli: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_cli == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli == 'true' || steps.unmatched.outputs.cli == 'true' )) }}
+      run_stack: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_stack == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' )) }}
+      run_shared_packages: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_shared_packages == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.unmatched.outputs.shared_packages == 'true' )) }}
+      run_build_smoke: ${{ steps.build_smoke.outputs.run }}
+      build_smoke_hstack: ${{ steps.build_smoke.outputs.hstack }}
+      build_smoke_ui_web: ${{ steps.build_smoke.outputs.ui_web }}
+      build_smoke_website: ${{ steps.build_smoke.outputs.website }}
+      build_smoke_docs: ${{ steps.build_smoke.outputs.docs }}
+      run_ui_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.ui_e2e == 'true' || steps.affected.outputs.run_ui_e2e == 'true' ) }}
       run_network_transfer: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.network_transfer == 'true'))) }}
       run_server_db_contract: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.server_db_contract == 'true' ) }}
       run_release_contracts: ${{ (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')) || steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.release_contracts == 'true' ) }}
       run_installers_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.installers_smoke == 'true' ) }}
       run_binary_smoke: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.binary_smoke == 'true' ) }}
       run_cli_daemon_e2e: ${{ steps.notes.outputs.notes_only != 'true' && (steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.cli_daemon_e2e == 'true' ) }}
-      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' ) }}
-      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' ) }}
+      run_e2e_core: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_e2e_core == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.e2e_core == 'true' )) }}
+      run_typecheck: ${{ steps.notes.outputs.notes_only != 'true' && (steps.affected.outputs.affected_base_sha && steps.affected.outputs.run_typecheck == 'true' || !steps.affected.outputs.affected_base_sha && ((github.event_name == 'push' && !startsWith(github.ref_name, 'hotfix/')) || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.typecheck == 'true' )) }}
     steps:
       - name: Checkout
         if: ${{ !inputs.select_jobs_explicitly }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Setup Node
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -284,12 +288,37 @@ jobs:
             appendFileSync(process.env.GITHUB_OUTPUT, `base_sha=${baseline.sha}\n`);
           '
 
+      - name: Validate notes and version metadata against the exact checked baseline
+        id: notes
+        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && github.run_attempt == 1 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE_SHA: ${{ github.event.before }}
+          CI_SOURCE_SHA: ${{ github.sha }}
+          CI_SOURCE_BRANCH: ${{ github.ref_name }}
+        run: |
+          node scripts/ci/classify-source-ci-paths.mjs --notes-only --github-output "$GITHUB_OUTPUT"
+          if grep -q '^notes_only=true$' "$GITHUB_OUTPUT"; then
+            node --test scripts/release/release_notes_projection.contract.test.mjs
+          fi
+
+      - name: Plan ordinary dev push CI against the last tested ancestor
+        id: affected
+        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.run_attempt == 1 && steps.notes.outputs.notes_only != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE_SHA: ${{ github.event.before }}
+          CI_SOURCE_SHA: ${{ github.sha }}
+          CI_SOURCE_BRANCH: ${{ github.ref_name }}
+        run: node scripts/ci/classify-source-ci-paths.mjs --affected-push --github-output "$GITHUB_OUTPUT"
+
       - name: Classify affected source-CI lanes once
         id: changes
         if: ${{ !inputs.select_jobs_explicitly }}
         uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         with:
-          base: ${{ steps.hotfix_base.outputs.base_sha }}
+          base: ${{ steps.hotfix_base.outputs.base_sha || steps.affected.outputs.affected_base_sha }}
+          ref: ${{ steps.affected.outputs.affected_base_sha && github.sha || '' }}
           list-files: json
           filters: |
             changed:
@@ -341,6 +370,36 @@ jobs:
               - 'package.json'
               - 'yarn.lock'
               - 'tsconfig*.json'
+            build_smoke_shared:
+              - '.github/workflows/tests.yml'
+            build_smoke_hstack:
+              - 'scripts/pipeline/release/build-hstack-binaries.mjs'
+            build_smoke_ui_web:
+              # The workspace builder spans UI, Stack utilities, and scripts/workspaces.
+              # The ui and all filters already cover the UI and scripts/workspaces trees.
+              - 'apps/stack/scripts/utils/**'
+              - 'packages/cli-common/windowsCommandInvocation.mjs'
+              - 'scripts/pipeline/run.mjs'
+              - 'scripts/pipeline/release/build-ui-web-bundle.mjs'
+              - 'scripts/pipeline/release/lib/*ui-web*'
+              - 'scripts/pipeline/expo/**'
+            build_smoke_binary_tools:
+              - 'scripts/pipeline/release/lib/**'
+              - 'scripts/ensureCliCommonDistModule.mjs'
+              - 'packages/cli-common/**'
+            build_smoke_website:
+              - 'apps/website/**'
+            build_smoke_docs:
+              - 'apps/docs/**'
+              - 'apps/website/src/data/downloads.json'
+              - 'apps/cli/src/cli/commandRegistry.ts'
+              - 'apps/server/sources/app/api/utils/apiRateLimitCatalog.ts'
+              - 'apps/server/sources/app/features/catalog/featureEnvSchema.ts'
+              - 'apps/ui/sources/agents/providers/**'
+              - 'apps/ui/sources/sync/domains/features/registry/uiFeatureRegistry.ts'
+              - 'apps/ui/sources/text/translations/en.ts'
+              - 'packages/agents/**'
+              - 'packages/protocol/**'
             ui_e2e:
               - 'apps/ui/**'
               - 'apps/bootstrap/**'
@@ -422,6 +481,12 @@ jobs:
           CLASSIFIED_PATHS_SERVER: ${{ steps.changes.outputs.server_files }}
           CLASSIFIED_PATHS_CLI: ${{ steps.changes.outputs.cli_files }}
           CLASSIFIED_PATHS_STACK: ${{ steps.changes.outputs.stack_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_SHARED: ${{ steps.changes.outputs.build_smoke_shared_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_HSTACK: ${{ steps.changes.outputs.build_smoke_hstack_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_UI_WEB: ${{ steps.changes.outputs.build_smoke_ui_web_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_BINARY_TOOLS: ${{ steps.changes.outputs.build_smoke_binary_tools_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_WEBSITE: ${{ steps.changes.outputs.build_smoke_website_files }}
+          CLASSIFIED_PATHS_BUILD_SMOKE_DOCS: ${{ steps.changes.outputs.build_smoke_docs_files }}
           CLASSIFIED_PATHS_UI_E2E: ${{ steps.changes.outputs.ui_e2e_files }}
           CLASSIFIED_PATHS_NETWORK_TRANSFER: ${{ steps.changes.outputs.network_transfer_files }}
           CLASSIFIED_PATHS_SERVER_DB_CONTRACT: ${{ steps.changes.outputs.server_db_contract_files }}
@@ -433,26 +498,33 @@ jobs:
           CLASSIFIED_PATHS_TYPECHECK: ${{ steps.changes.outputs.typecheck_files }}
         run: node scripts/ci/classify-source-ci-paths.mjs --github-output "$GITHUB_OUTPUT"
 
-      - name: Validate notes and version metadata against the exact checked baseline
-        id: notes
-        if: ${{ !inputs.select_jobs_explicitly && github.event_name == 'push' }}
+      - name: Select production build smoke products
+        id: build_smoke
         env:
-          GH_TOKEN: ${{ github.token }}
-          CI_BASE_SHA: ${{ github.event.before }}
-          CI_SOURCE_SHA: ${{ github.sha }}
-          CI_SOURCE_BRANCH: ${{ github.ref_name }}
+          ALL_BUILDS: ${{ inputs.select_jobs_explicitly && inputs.run_build_smoke || !inputs.select_jobs_explicitly && (github.event_name == 'workflow_dispatch' || steps.notes.outputs.notes_only == 'true' || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.all == 'true' || steps.changes.outputs.build_smoke_shared == 'true') }}
+          HSTACK: ${{ steps.changes.outputs.stack == 'true' || steps.unmatched.outputs.stack == 'true' || steps.changes.outputs.build_smoke_hstack == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
+          UI_WEB: ${{ steps.changes.outputs.ui == 'true' || steps.unmatched.outputs.ui == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_binary_tools == 'true' }}
+          WEBSITE: ${{ steps.changes.outputs.build_smoke_website == 'true' }}
+          DOCS: ${{ steps.changes.outputs.build_smoke_docs == 'true' || steps.unmatched.outputs.docs_keyboard_reference == 'true' }}
         run: |
-          node scripts/ci/classify-source-ci-paths.mjs --notes-only --github-output "$GITHUB_OUTPUT"
-          if grep -q '^notes_only=true$' "$GITHUB_OUTPUT"; then
-            node --test scripts/release/release_notes_projection.contract.test.mjs
+          if [ "$ALL_BUILDS" = true ]; then
+            HSTACK=true UI_WEB=true WEBSITE=true DOCS=true
           fi
+          run=false
+          if [ "$HSTACK" = true ] || [ "$UI_WEB" = true ] || [ "$WEBSITE" = true ] || [ "$DOCS" = true ]; then
+            run=true
+          fi
+          printf '%s\n' "run=$run" "hstack=$HSTACK" "ui_web=$UI_WEB" "website=$WEBSITE" "docs=$DOCS" >> "$GITHUB_OUTPUT"
 
       - name: Select release-only checks before publication
         id: pre_release
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          DEV_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'dev' }}
+          CLI_ONLY_HOTFIX: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && steps.unmatched.outputs.cli_only == 'true' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
+          WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}
+          SHARED_OR_UNKNOWN_INPUTS_CHANGED: ${{ steps.changes.outputs.all == 'true' || steps.unmatched.outputs.all == 'true' || steps.changes.outputs.build_smoke_ui_web == 'true' || steps.changes.outputs.build_smoke_shared == 'true' }}
         run: node scripts/pipeline/release/resolve-source-validation-plan.mjs --pre-release-checks
 
   process-identity-windows:
@@ -517,7 +589,7 @@ jobs:
     if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && (needs.build-windows-service-launcher.result == 'success' || needs.build-windows-service-launcher.result == 'skipped') && ((inputs.select_jobs_explicitly && (inputs.run_cli || inputs.run_cli_daemon_e2e || inputs.run_e2e_core || inputs.run_e2e_core_slow || inputs.run_binary_smoke || (inputs.run_installers_smoke && inputs.installers_source == 'local-build'))) || (!inputs.select_jobs_explicitly && (needs.ci_plan.outputs.run_cli == 'true' || needs.ci_plan.outputs.run_cli_daemon_e2e == 'true' || needs.ci_plan.outputs.run_e2e_core == 'true' || needs.ci_plan.outputs.run_binary_smoke == 'true' || needs.ci_plan.outputs.run_installers_smoke == 'true'))) }}
     needs: [ci_plan, trusted_ref_guard, build-windows-service-launcher]
     name: build-cli
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: production
@@ -542,6 +614,7 @@ jobs:
         if: ${{ env.BUILD_INSTALLER_BINARIES == 'true' || env.BUILD_SMOKE_BINARIES == 'true' }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
@@ -601,7 +674,7 @@ jobs:
       contents: read
       actions: read
     continue-on-error: ${{ github.event_name == 'pull_request' && !inputs.network_transfer_enforce }}
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
@@ -657,14 +730,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || (!inputs.select_jobs_explicitly && (github.event_name == 'push' || github.event_name == 'pull_request')) && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+        shard: ${{ fromJSON(inputs.ui_e2e_specs != '' && '[1]' || (!inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch') && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       # UI E2E boots Expo web; keep web assets available to avoid CI-only runtime surprises.
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
       UI_E2E_SPECS: ${{ inputs.ui_e2e_specs }}
-      UI_E2E_SMOKE: ${{ !inputs.select_jobs_explicitly && (github.event_name == 'push' || github.event_name == 'pull_request') }}
+      UI_E2E_SMOKE: ${{ !inputs.select_jobs_explicitly && github.event_name != 'workflow_dispatch' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -861,7 +934,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_UI_VITEST_PART: ${{ matrix.part }}
@@ -930,7 +1003,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_ui) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_ui == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: UI Integration Tests
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 240
     steps:
       - name: Checkout
@@ -994,7 +1067,7 @@ jobs:
     name: Shared Package Unit Tests
     permissions:
       contents: read
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     # The complete owner currently spans Bun, docs, website, and native-package contracts.
     # Keep a targeted setup/runner margin above the observed aggregate duration.
     timeout-minutes: 45
@@ -1020,6 +1093,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       # Discovery-only source trees for website availability claims. These moving branch refs do
@@ -1080,7 +1154,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_server) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_server == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Server Tests (unit + integration)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       redis:
@@ -1146,7 +1220,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_server_db_contract) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_server_db_contract == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Server DB Contract (Postgres)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     services:
       postgres:
@@ -1200,17 +1274,17 @@ jobs:
           DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports[5432] }}/happier?sslmode=disable
         run: yarn --cwd apps/server test:server:db-contract
 
-  cli:
-    if: ${{ always() && !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_cli) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_cli == 'true')) }}
-    needs: [ci_plan, trusted_ref_guard, build-cli]
-    name: CLI Tests (unit + integration) / part ${{ matrix.part }}/2
+  cli-unit:
+    if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_cli) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_cli == 'true')) }}
+    needs: [ci_plan, trusted_ref_guard]
+    name: CLI Tests (unit) / part ${{ matrix.part }}/4
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
@@ -1218,41 +1292,38 @@ jobs:
       # GitHub Actions token rather than requiring extra secrets.
       GH_TOKEN: ${{ github.token }}
       HAPPIER_GITHUB_TOKEN: ${{ github.token }}
-      HAPPIER_CLI_TMUX_INTEGRATION: "1"
-      HAPPIER_CLI_DAEMON_REATTACH_INTEGRATION: "1"
       HAPPIER_NO_BROWSER_OPEN: "1"
       HAPPIER_CLI_VITEST_PART: ${{ matrix.part }}
-      HAPPIER_CLI_VITEST_PARTS: "2"
+      HAPPIER_CLI_VITEST_PARTS: "4"
       TMPDIR: /tmp
     steps:
-      - name: Checkout
+      - &cli_checkout
+        name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: Setup Node (GitHub Actions)
+      - &cli_setup_node_github_actions
+        name: Setup Node (GitHub Actions)
         if: env.ACT != 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
 
-      - name: Setup Node (act)
+      - &cli_setup_node_act
+        name: Setup Node (act)
         if: env.ACT == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
 
-      - name: Enable Corepack
+      - &cli_enable_corepack
+        name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
 
-      - name: Setup Bun for the Codex transport regression
-        if: matrix.part == 1
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.4
-
-      - name: Install system dependencies
+      - &cli_install_system_dependencies
+        name: Install system dependencies
         run: |
           export DEBIAN_FRONTEND=noninteractive
           APT_FLAGS="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
@@ -1279,16 +1350,19 @@ jobs:
           fi
           tmux -V
 
-      - name: Install Sapling
+      - &cli_install_sapling
+        name: Install Sapling
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           bash scripts/ci/install_sapling_ubuntu22.sh
 
-      - name: Verify Sapling CLI
+      - &cli_verify_sapling_cli
+        name: Verify Sapling CLI
         run: sl --version
 
-      - name: Install dependencies
+      - &cli_install_dependencies
+        name: Install dependencies
         env:
           YARN_PRODUCTION: "false"
           npm_config_production: "false"
@@ -1296,7 +1370,8 @@ jobs:
         with:
           args: --frozen-lockfile --ignore-engines
 
-      - name: Disable remote logging for CI (avoid hanging test process)
+      - &cli_disable_remote_logging_for_ci_avoid_hanging_test_process
+        name: Disable remote logging for CI (avoid hanging test process)
         run: |
           set -euo pipefail
           if [ -f apps/cli/.env.integration-test ]; then
@@ -1316,56 +1391,88 @@ jobs:
         continue-on-error: true
         run: yarn workspace @happier-dev/cli test:import-cycles
 
+      - name: Require all selected CLI unit checks
+        if: always()
+        env:
+          CLI_PART: ${{ matrix.part }}
+          UNIT_TESTS_OUTCOME: ${{ steps.unit-tests.outcome }}
+          IMPORT_CYCLES_OUTCOME: ${{ steps.import-cycles.outcome }}
+        run: |
+          if [ "$UNIT_TESTS_OUTCOME" != "success" ] || { [ "$CLI_PART" = "1" ] && [ "$IMPORT_CYCLES_OUTCOME" != "success" ]; }; then
+            echo "CLI unit checks failed: unit=$UNIT_TESTS_OUTCOME import_cycles=$IMPORT_CYCLES_OUTCOME" >&2
+            exit 1
+          fi
+
+  cli:
+    if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_cli) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_cli == 'true')) }}
+    needs: [ci_plan, trusted_ref_guard, build-cli]
+    name: CLI Tests (integration + slow)
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      HAPPIER_CLI_TEST_SKIP_BUILD: "1"
+      # Some CLI tests fetch/inspect GitHub Release assets. Prefer the built-in
+      # GitHub Actions token rather than requiring extra secrets.
+      GH_TOKEN: ${{ github.token }}
+      HAPPIER_GITHUB_TOKEN: ${{ github.token }}
+      HAPPIER_CLI_TMUX_INTEGRATION: "1"
+      HAPPIER_CLI_DAEMON_REATTACH_INTEGRATION: "1"
+      HAPPIER_NO_BROWSER_OPEN: "1"
+      TMPDIR: /tmp
+    steps:
+      - *cli_checkout
+      - *cli_setup_node_github_actions
+      - *cli_setup_node_act
+      - *cli_enable_corepack
+
+      - name: Setup Bun for the Codex transport regression
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
+          bun-version: 1.4.4
+
+      - *cli_install_system_dependencies
+      - *cli_install_sapling
+      - *cli_verify_sapling_cli
+      - *cli_install_dependencies
+      - *cli_disable_remote_logging_for_ci_avoid_hanging_test_process
+
       - name: Download shared CLI build
         id: cli-build
-        if: ${{ !cancelled() && needs.build-cli.result == 'success' }}
-        continue-on-error: true
         uses: ./.github/actions/download-ci-cli-build
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}ci-cli-build-${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
 
       - name: Test root CLI common dist admission owner
         id: cli-common-dist
-        if: ${{ matrix.part == 1 && !cancelled() && steps.cli-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.cli-build.outcome == 'success' }}
         continue-on-error: true
         run: node --test scripts/ensureCliCommonDistModule.test.mjs
 
       - name: Run integration tests
         id: integration-tests
-        if: ${{ matrix.part == 1 && !cancelled() && steps.cli-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.cli-build.outcome == 'success' }}
         continue-on-error: true
-        env:
-          # Integration runs once, unlike the two-part unit matrix.
-          HAPPIER_CLI_VITEST_PART: "1"
-          HAPPIER_CLI_VITEST_PARTS: "1"
-        run: |
-          yarn --cwd apps/cli vitest run --config vitest.integration.config.ts src/backends/codex/appServer/client/createCodexUnixWebSocket.bun.integration.test.ts
-          yarn workspace @happier-dev/cli test:integration
+        run: yarn workspace @happier-dev/cli test:integration
 
       - name: Run slow tests
         id: slow-tests
-        if: ${{ matrix.part == 1 && !cancelled() && steps.cli-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.cli-build.outcome == 'success' }}
         continue-on-error: true
         run: yarn workspace @happier-dev/cli test:slow
 
-      - name: Require all cli test lanes
+      - name: Require all artifact-dependent CLI checks
         if: always()
         env:
-          CLI_PART: ${{ matrix.part }}
-          CLI_BUILD_RESULT: ${{ needs.build-cli.result }}
-          CLI_BUILD_OUTCOME: ${{ steps.cli-build.outcome }}
-          UNIT_TESTS_OUTCOME: ${{ steps.unit-tests.outcome }}
-          IMPORT_CYCLES_OUTCOME: ${{ steps.import-cycles.outcome }}
           CLI_COMMON_DIST_OUTCOME: ${{ steps.cli-common-dist.outcome }}
           INTEGRATION_TESTS_OUTCOME: ${{ steps.integration-tests.outcome }}
           SLOW_TESTS_OUTCOME: ${{ steps.slow-tests.outcome }}
         run: |
-          if [ "$UNIT_TESTS_OUTCOME" != "success" ] || { [ "$CLI_PART" = "1" ] && [ "$IMPORT_CYCLES_OUTCOME" != "success" ]; } || { [ "$CLI_BUILD_RESULT" = "success" ] && [ "$CLI_BUILD_OUTCOME" != "success" ]; } || { [ "$CLI_PART" = "1" ] && [ "$CLI_BUILD_OUTCOME" = "success" ] && { [ "$CLI_COMMON_DIST_OUTCOME" != "success" ] || [ "$INTEGRATION_TESTS_OUTCOME" != "success" ] || [ "$SLOW_TESTS_OUTCOME" != "success" ]; }; }; then
-            echo "One or more cli test lanes failed: unit=$UNIT_TESTS_OUTCOME import_cycles=$IMPORT_CYCLES_OUTCOME build=$CLI_BUILD_RESULT download=$CLI_BUILD_OUTCOME common_dist=$CLI_COMMON_DIST_OUTCOME integration=$INTEGRATION_TESTS_OUTCOME slow=$SLOW_TESTS_OUTCOME" >&2
+          if [ "$CLI_COMMON_DIST_OUTCOME" != "success" ] || [ "$INTEGRATION_TESTS_OUTCOME" != "success" ] || [ "$SLOW_TESTS_OUTCOME" != "success" ]; then
+            echo "CLI artifact checks failed: common_dist=$CLI_COMMON_DIST_OUTCOME integration=$INTEGRATION_TESTS_OUTCOME slow=$SLOW_TESTS_OUTCOME" >&2
             exit 1
-          fi
-          if [ "$CLI_BUILD_RESULT" != "success" ]; then
-            echo "Artifact-dependent CLI checks skipped: build-cli=$CLI_BUILD_RESULT"
           fi
 
   stack:
@@ -1374,7 +1481,7 @@ jobs:
     name: Stack Tests (unit + integration)
     permissions:
       contents: read
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -1421,7 +1528,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_release_contracts) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_release_contracts == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Release Contracts
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       source_suite: release-contracts
@@ -1500,6 +1607,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1562,6 +1670,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1624,6 +1733,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1674,7 +1784,7 @@ jobs:
     if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_binary_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_binary_smoke == 'true')) }}
     needs: [ci_plan, trusted_ref_guard, build-cli]
     name: Binary Smoke (isolated cwd)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: production
@@ -1712,6 +1822,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1742,7 +1853,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_build_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_build_smoke == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Production Build Smoke
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     # HStack binary smoke already owns a 120-minute bound; this composed job also builds the
     # UI web bundle, website, and docs sequentially, so it retains that measured owner ceiling.
     timeout-minutes: 120
@@ -1774,6 +1885,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -1789,24 +1901,25 @@ jobs:
 
       - name: Run HStack build smoke
         id: hstack-build
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_hstack == 'true' }}
         continue-on-error: true
         run: node --test apps/stack/scripts/self_host_binary_smoke.integration.test.mjs
 
       - name: Build UI web bundle
         id: ui-web-build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_ui_web == 'true' }}
         continue-on-error: true
         run: node scripts/pipeline/run.mjs release-build-ui-web-bundle --secrets-source env --channel preview --version 0.0.0-ci.${{ github.run_id }}
 
       - name: Build website
         id: website-build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_website == 'true' }}
         continue-on-error: true
         run: yarn workspace @happier-dev/website build
 
       - name: Build docs
         id: docs-build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.ci_plan.outputs.build_smoke_docs == 'true' }}
         continue-on-error: true
         run: yarn workspace docs build
 
@@ -1814,12 +1927,16 @@ jobs:
         id: require-build-smoke-checks
         if: ${{ always() }}
         env:
+          HSTACK_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_hstack }}
           HSTACK_BUILD_OUTCOME: ${{ steps.hstack-build.outcome }}
+          UI_WEB_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_ui_web }}
           UI_WEB_BUILD_OUTCOME: ${{ steps.ui-web-build.outcome }}
+          WEBSITE_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_website }}
           WEBSITE_BUILD_OUTCOME: ${{ steps.website-build.outcome }}
+          DOCS_BUILD_SELECTED: ${{ needs.ci_plan.outputs.build_smoke_docs }}
           DOCS_BUILD_OUTCOME: ${{ steps.docs-build.outcome }}
         run: |
-          if [ "$HSTACK_BUILD_OUTCOME" != "success" ] || [ "$UI_WEB_BUILD_OUTCOME" != "success" ] || [ "$WEBSITE_BUILD_OUTCOME" != "success" ] || [ "$DOCS_BUILD_OUTCOME" != "success" ]; then
+          if { [ "$HSTACK_BUILD_SELECTED" = true ] && [ "$HSTACK_BUILD_OUTCOME" != success ]; } || { [ "$UI_WEB_BUILD_SELECTED" = true ] && [ "$UI_WEB_BUILD_OUTCOME" != success ]; } || { [ "$WEBSITE_BUILD_SELECTED" = true ] && [ "$WEBSITE_BUILD_OUTCOME" != success ]; } || { [ "$DOCS_BUILD_SELECTED" = true ] && [ "$DOCS_BUILD_OUTCOME" != success ]; }; then
             echo "Build smoke failed: hstack=$HSTACK_BUILD_OUTCOME ui_web=$UI_WEB_BUILD_OUTCOME website=$WEBSITE_BUILD_OUTCOME docs=$DOCS_BUILD_OUTCOME" >&2
             exit 1
           fi
@@ -2046,6 +2163,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2105,6 +2223,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2153,6 +2272,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2188,7 +2308,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || (github.event_name == 'schedule' && 'dev' || github.sha) }}
+          ref: ${{ inputs.checkout_sha != '' && inputs.checkout_sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -2209,6 +2329,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2270,6 +2391,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
 
       - name: Enable Corepack
@@ -2290,7 +2412,7 @@ jobs:
     if: ${{ (inputs.select_jobs_explicitly && inputs.run_typecheck) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_typecheck == 'true') }}
     needs: [ci_plan, trusted_ref_guard]
     name: Typecheck
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2404 }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -2570,8 +2692,12 @@ jobs:
   e2e-core:
     if: ${{ !cancelled() && needs.ci_plan.result == 'success' && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && ((inputs.select_jobs_explicitly && inputs.run_e2e_core) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_e2e_core == 'true')) }}
     needs: [ci_plan, trusted_ref_guard, build-cli]
-    name: Core E2E (fast, packages/tests, server-light, sqlite)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    name: Core E2E (fast, packages/tests, server-light, sqlite)${{ strategy.job-total > 1 && format(' / part {0}', matrix.part) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(!inputs.select_jobs_explicitly && github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && '[1,2]' || '[1]') }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
@@ -2624,20 +2750,26 @@ jobs:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
-        run: yarn test:e2e:core:fast
+          CORE_E2E_SHARD: ${{ strategy.job-total > 1 && format('--shard={0}/{1}', matrix.part, strategy.job-total) || '' }}
+        run: |
+          if [ -n "$CORE_E2E_SHARD" ]; then
+            yarn test:e2e:core:fast "$CORE_E2E_SHARD"
+          else
+            yarn test:e2e:core:fast
+          fi
 
       - name: Upload e2e artifacts (on failure)
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-fast-sqlite
+          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-e2e-artifacts-fast-sqlite${{ strategy.job-total > 1 && format('-part-{0}', matrix.part) || '' }}
           path: .project/logs/e2e
 
   e2e-core-slow:
     if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && needs.build-cli.result == 'success' && inputs.select_jobs_explicitly && inputs.run_e2e_core_slow }}
     needs: [trusted_ref_guard, build-cli]
     name: Core E2E (slow, packages/tests, server-light, sqlite)
-    runs-on: ${{ needs.trusted_ref_guard.outputs.ubuntu_2204 }}
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       HAPPIER_CLI_TEST_SKIP_BUILD: "1"
@@ -2730,16 +2862,12 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      ubuntu_2204: ${{ steps.runner_pool.outputs.ubuntu_2204 }}
-      ubuntu_2404: ${{ steps.runner_pool.outputs.ubuntu_2404 }}
     steps:
       - name: Admit trusted workflow control ref
         env:
           CALLER_REPOSITORY: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_REF: ${{ github.ref }}
-          RUNNER_POOL: ${{ inputs.runner_pool || 'github' }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
           WORKFLOW_FILE: tests.yml
@@ -2765,7 +2893,6 @@ jobs:
             *)
               expected_pr_workflow_ref="$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@$EVENT_REF"
               if [[ "$EVENT_NAME" == "pull_request" &&
-                    "$RUNNER_POOL" == "github" &&
                     "$EVENT_REF" =~ ^refs/pull/[1-9][0-9]*/merge$ &&
                     "$WORKFLOW_REF" == "$expected_pr_workflow_ref" ]]; then
                 admitted=true
@@ -2787,34 +2914,6 @@ jobs:
             echo "checkout_sha must be exactly 40 lowercase hexadecimal characters when supplied." >&2
             exit 1
           fi
-      - name: Resolve runner pool
-        id: runner_pool
-        env:
-          RUNNER_POOL: ${{ inputs.runner_pool || 'github' }}
-        run: |
-          set -euo pipefail
-          case "$RUNNER_POOL" in
-            github)
-              ubuntu_2204=ubuntu-22.04
-              ubuntu_2404=ubuntu-24.04
-              ;;
-            blacksmith-linux-4vcpu)
-              ubuntu_2204=blacksmith-4vcpu-ubuntu-2204
-              ubuntu_2404=blacksmith-4vcpu-ubuntu-2404
-              ;;
-            blacksmith-linux-8vcpu)
-              ubuntu_2204=blacksmith-8vcpu-ubuntu-2204
-              ubuntu_2404=blacksmith-8vcpu-ubuntu-2404
-              ;;
-            *)
-              echo "Unsupported runner_pool: $RUNNER_POOL" >&2
-              exit 1
-              ;;
-          esac
-          {
-            echo "ubuntu_2204=$ubuntu_2204"
-            echo "ubuntu_2404=$ubuntu_2404"
-          } >> "$GITHUB_OUTPUT"
 
   release_actor_guard:
     needs: [trusted_ref_guard]
@@ -3045,13 +3144,13 @@ jobs:
   unit-summary:
     name: ${{ matrix.name }}
     if: ${{ always() && (!inputs.select_jobs_explicitly || inputs.run_cli || inputs.run_ui) }}
-    needs: [ci_plan, trusted_ref_guard, cli, ui-unit]
+    needs: [ci_plan, trusted_ref_guard, cli-unit, ui-unit]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - lane: cli
+          - lane: cli-unit
             name: CLI Unit Tests
             selection: run_cli
           - lane: ui-unit
@@ -3087,18 +3186,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-          - target: darwin-x64
-            runner: macos-15-intel
-          - target: darwin-arm64
-            runner: macos-15
-          - target: windows-x64
-            runner: windows-2022
+      matrix: ${{ fromJSON(needs.ci_plan.outputs.packaged_cli_matrix) }}
     env:
       HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
       HAPPIER_EMBEDDED_POLICY_ENV: preview
@@ -3111,15 +3199,40 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Locate pinned Node tool
+        id: node_tool
+        run: |
+          version="$(tr -d '\r\n' < .node-version)"
+          arch="$(printf '%s' "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+          printf 'path=%s/node/%s/%s\n' "$RUNNER_TOOL_CACHE" "$version" "$arch" >> "$GITHUB_OUTPUT"
+          printf 'key=packaged-cli-node-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$version" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned Node tool
+        id: node_tool_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          # setup-node recognizes the tool only when its completion marker is present.
+          path: |
+            ${{ steps.node_tool.outputs.path }}
+            ${{ steps.node_tool.outputs.path }}.complete
+          key: ${{ steps.node_tool.outputs.key }}
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Save pinned Node tool
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.node_tool_cache.outputs['cache-hit'] != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ${{ steps.node_tool.outputs.path }}
+            ${{ steps.node_tool.outputs.path }}.complete
+          key: ${{ steps.node_tool_cache.outputs.cache-primary-key }}
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
+          no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/dev' }}
           bun-version: 1.4.4
       - name: Enable Corepack
         uses: ./.github/actions/enable-corepack-yarn
@@ -3158,12 +3271,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: android
-            runner: ubuntu-24.04
-          - platform: ios
-            runner: xcode-27
+      matrix: ${{ fromJSON(needs.ci_plan.outputs.mobile_native_matrix) }}
     env:
       CI: "1"
       EXPO_NO_TELEMETRY: "1"
@@ -3171,7 +3279,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Setup Node
@@ -3226,23 +3334,38 @@ jobs:
         working-directory: apps/ui
         run: yarn -s eas-build-post-install
 
-      # The release build owns and saves this entry; CI only reads it.
+      - name: Read native cache inputs
+        id: native_cache_inputs
+        env:
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+        run: node scripts/pipeline/expo/native-build-cache-inputs.mjs HEAD "$NATIVE_PLATFORM"
       - name: Restore Android native build inputs
+        id: android_native_cache
         if: ${{ matrix.platform == 'android' }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: ./.github/actions/cache-android-native-inputs
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/scripts/patch*', 'apps/ui/modules/**/android/**', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/android/**', 'patches/react-native*.patch', 'patches/expo*.patch') }}
-          restore-keys: |
-            android-native-v1-${{ runner.os }}-
+          digest: ${{ steps.native_cache_inputs.outputs.digest }}
 
       - name: Compile Android Debug
         if: ${{ matrix.platform == 'android' }}
         working-directory: apps/ui/android
         run: ./gradlew :app:assembleDebug
+
+      - name: Save Android native build inputs
+        if: success() && steps.android_native_cache.outputs.save-key != '' && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: ./.github/actions/cache-android-native-inputs
+        with:
+          save-key: ${{ steps.android_native_cache.outputs.save-key }}
+
+      - name: Restore iOS native build inputs
+        id: ios_native_cache
+        if: ${{ matrix.platform == 'ios' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ios-native-v1-${{ runner.os }}-${{ steps.native_cache_inputs.outputs.digest }}
+          restore-keys: |
+            ios-native-v1-${{ runner.os }}-
 
       - name: Install iOS pods
         if: ${{ matrix.platform == 'ios' }}
@@ -3261,12 +3384,23 @@ jobs:
             -sdk iphonesimulator -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/native-derived-data" \
+            -showBuildTimingSummary \
             build CODE_SIGNING_ALLOWED=NO
+
+      - name: Save iOS native build inputs
+        id: ios_native_cache_save
+        if: >-
+          success() && matrix.platform == 'ios' && steps.ios_native_cache.outputs['cache-hit'] != 'true'
+          && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ steps.ios_native_cache.outputs.cache-primary-key }}
 
   ci_summary:
     name: CI result summary (all lanes)
     if: always()
-    needs: [native-runtime-policy, process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
+    needs: [native-runtime-policy, process-identity-windows, pre-release-packaged-cli, pre-release-mobile-native, ci_plan, network-transfer, ui-e2e, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, shared-packages-unit, server, server-db-contract, cli, cli-unit, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, trusted_ref_guard, release_actor_guard, providers, stress, build-windows-service-launcher, build-cli, unit-summary]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -3316,12 +3450,39 @@ jobs:
           import { appendFileSync, writeFileSync } from 'node:fs';
 
           const needs = JSON.parse(process.env.NEEDS_JSON);
+          const plan = needs.ci_plan?.outputs ?? {};
+          const base = plan.affected_base_sha ? { sha: plan.affected_base_sha, runId: plan.affected_base_run_id } : null;
+          const inherited = new Set(JSON.parse(plan.inherited_lanes || '[]'));
           const lanes = Object.entries(needs).map(([id, value]) => ({
             id,
             result: value?.result ?? null,
             conclusion: value?.conclusion ?? null,
             outputs: value?.outputs ?? {},
+            evidence: value?.result === 'success' ? { kind: 'ran' }
+              : value?.result === 'skipped' && inherited.has(id) ? { kind: 'inherited', fromRunId: base.runId }
+              : undefined,
           }));
+          // Release admission reads this JSON declaration from the trusted workflow.
+          const classifierLaneGroups = {
+            "run_self_host_schtasks": ["self-host-schtasks-e2e"],
+            "run_packaged_cli": ["pre-release-packaged-cli"],
+            "run_mobile_native": ["pre-release-mobile-native"],
+            "run_ui": ["ui-unit", "ui-integration", "ui"],
+            "run_shared_packages": ["shared-packages-unit", "process-identity-windows"],
+            "run_server": ["server"],
+            "run_cli": ["cli", "cli-unit"],
+            "run_stack": ["stack"],
+            "run_ui_e2e": ["ui-e2e"],
+            "run_network_transfer": ["network-transfer"],
+            "run_server_db_contract": ["server-db-contract"],
+            "run_release_contracts": ["release-contracts"],
+            "run_installers_smoke": ["installers-smoke-linux", "installers-smoke-macos", "installers-smoke-windows"],
+            "run_binary_smoke": ["binary-smoke"],
+            "run_build_smoke": ["build-smoke"],
+            "run_cli_daemon_e2e": ["cli-daemon-e2e"],
+            "run_e2e_core": ["e2e-core"],
+            "run_typecheck": ["typecheck"]
+          };
           const requestedLaneGroups = {
             REQUEST_RUN_UI_E2E: ['ui-e2e'],
             REQUEST_RUN_NETWORK_TRANSFER: ['network-transfer'],
@@ -3331,7 +3492,7 @@ jobs:
             REQUEST_RUN_SHARED_PACKAGES: ['shared-packages-unit', 'process-identity-windows'],
             REQUEST_RUN_SERVER: ['server'],
             REQUEST_RUN_SERVER_DB_CONTRACT: ['server-db-contract'],
-            REQUEST_RUN_CLI: ['cli'],
+            REQUEST_RUN_CLI: classifierLaneGroups.run_cli,
             REQUEST_RUN_STACK: ['stack'],
             REQUEST_RUN_RELEASE_CONTRACTS: ['release-contracts'],
             REQUEST_RUN_INSTALLERS_SMOKE: ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows'],
@@ -3351,26 +3512,6 @@ jobs:
             REQUEST_RUN_E2E_CORE_SLOW: ['e2e-core-slow'],
             REQUEST_RUN_PROVIDERS: ['release_actor_guard', 'providers'],
             REQUEST_RUN_STRESS: ['stress'],
-          };
-          const classifierLaneGroups = {
-            run_self_host_schtasks: ['self-host-schtasks-e2e'],
-            run_packaged_cli: ['pre-release-packaged-cli'],
-            run_mobile_native: ['pre-release-mobile-native'],
-            run_ui: ['ui-unit', 'ui-integration', 'ui'],
-            run_shared_packages: ['shared-packages-unit', 'process-identity-windows'],
-            run_server: ['server'],
-            run_cli: ['cli'],
-            run_stack: ['stack'],
-            run_ui_e2e: ['ui-e2e'],
-            run_network_transfer: ['network-transfer'],
-            run_server_db_contract: ['server-db-contract'],
-            run_release_contracts: ['release-contracts'],
-            run_installers_smoke: ['installers-smoke-linux', 'installers-smoke-macos', 'installers-smoke-windows'],
-            run_binary_smoke: ['binary-smoke'],
-            run_build_smoke: ['build-smoke'],
-            run_cli_daemon_e2e: ['cli-daemon-e2e'],
-            run_e2e_core: ['e2e-core'],
-            run_typecheck: ['typecheck'],
           };
           const explicitSelection = process.env.SELECT_JOBS_EXPLICITLY === 'true';
           const suiteResults = Object.fromEntries(Object.entries(requestedLaneGroups).map(([input, ids]) => [
@@ -3392,6 +3533,7 @@ jobs:
           ];
           const laneById = new Map(lanes.map((lane) => [lane.id, lane]));
           const cliBuildConsumers = new Set([
+            'cli',
             'binary-smoke', 'installers-smoke-linux', 'installers-smoke-macos',
             'installers-smoke-windows', 'e2e-core', 'e2e-core-slow', 'cli-daemon-e2e',
           ]);
@@ -3410,7 +3552,11 @@ jobs:
           // failure so the collector can never report a false-green release attestation.
           const reportOnlyNetwork = ({ id }) => id === 'network-transfer' && process.env.NETWORK_TRANSFER_REPORT_ONLY === 'true';
           const candidates = [
-            ...lanes.filter(({ result }) => result !== 'success' && result !== 'skipped'),
+            ...lanes.filter(({ result }) => result !== 'success' && result !== 'skipped').map((lane) => (
+              lane.result === 'abandoned'
+                ? { ...lane, reason: 'GitHub abandoned this job before it could report a result. Check the job annotations and rerun this job for this commit.' }
+                : lane
+            )),
             ...requestedSkips,
           ];
           const failures = candidates.filter((lane) => !reportOnlyNetwork(lane));
@@ -3418,6 +3564,8 @@ jobs:
           for (const lane of lanes) console.log(`${lane.id} => ${lane.result ?? 'unknown'}`);
           const summary = {
             schemaVersion: 1,
+            base,
+            cliLaneFormat: 'split',
             runId: process.env.CI_RUN_ID ?? null,
             sourceSha: process.env.CI_SOURCE_SHA ?? null,
             workflow: process.env.CI_WORKFLOW ?? null,
@@ -3440,6 +3588,7 @@ jobs:
         with:
           name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}ci-lane-summary
           path: ci-summary.json
+          overwrite: true
           if-no-files-found: error
 
   native-runtime-policy:

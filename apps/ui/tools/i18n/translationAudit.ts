@@ -74,6 +74,7 @@ const ALLOW_SAME_STRING_VALUES = new Set<string>([
     'Windows',
     'Windows Terminal',
     'Happier Voice',
+    'Happier Local',
     'happier',
     // Technical ids that should remain unchanged across locales.
     'Xenova/all-MiniLM-L6-v2',
@@ -145,6 +146,7 @@ const ALLOW_SAME_STRING_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<stri
     'settingsAppearance.loadingIndicatorStyle': new Set(['fr']),
     // "Normal" and "Pause" are the same words in these locales.
     'settingsAppearance.loadingIndicatorSpeedOptions.normal': new Set(['de', 'es', 'pt', 'ca']),
+    'desktopLocalWorkspace.sessionsSummaryTitle': new Set(['fr', 'ca']),
     'settingsAppearance.loadingIndicatorPause': new Set(['de', 'fr']),
 };
 

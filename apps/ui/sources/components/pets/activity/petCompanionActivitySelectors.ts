@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { storage } from '@/sync/domains/state/storage';
+import { resolveManagedExternalIdentity } from '@/sync/domains/session/identity/managedExternalIdentity';
 import type { Message } from '@/sync/domains/messages/messageTypes';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -61,6 +62,11 @@ function createRenderableActivitySignature(session: SessionListRenderableSession
         readString(metadata?.host),
         readString(metadata?.machineId),
         readString(metadata?.flavor),
+        readString(metadata?.codexSessionId),
+        readString(metadata?.claudeSessionId),
+        readString(metadata?.opencodeSessionId),
+        readString(metadata?.providerTurnId),
+        readString(session.latestTurnId),
         readDirectSessionSignature(metadata?.directSessionV1),
         readNumber(readState?.sessionSeq),
         readNumber(readState?.pendingActivityAt),
@@ -148,6 +154,15 @@ function createFallbackSessionActivitySignature(session: Session | SessionListRe
         readString(metadata?.host),
         readString(metadata?.machineId),
         readString(metadata?.flavor),
+        readString((metadata as { codexSessionId?: unknown } | null)?.codexSessionId),
+        readString((metadata as { claudeSessionId?: unknown } | null)?.claudeSessionId),
+        readString((metadata as { opencodeSessionId?: unknown } | null)?.opencodeSessionId),
+        readString(session.latestTurnId),
+        readString(resolveManagedExternalIdentity({
+            metadata: session.metadata,
+            latestTurnId: 'latestTurnId' in session ? session.latestTurnId : null,
+            sessionTurns: 'sessionTurns' in session ? session.sessionTurns : null,
+        }).providerTurnId),
         readDirectSessionSignature(metadata?.directSessionV1),
         metadata?.hiddenSystemSession === true ? 1 : 0,
         readBoolean(session.thinking),

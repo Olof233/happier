@@ -24,7 +24,7 @@ const initialState = storage.getState();
 const sendExpoLocalNotification = vi.hoisted(() => vi.fn(async () => 'notif-1'));
 const sendTauriLocalNotification = vi.hoisted(() => vi.fn(async () => true));
 const routerPush = vi.hoisted(() => vi.fn());
-const invokeTauri = vi.hoisted(() => vi.fn(async (_command: string, _args?: unknown) => false));
+const invokeTauri = vi.hoisted(() => vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => false));
 
 vi.mock('react-native', async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -42,6 +42,8 @@ vi.mock('@/text', async () => {
         'notifications.activity.defaultSessionTitle': 'Session',
         'notifications.activity.readyFallbackBody': 'Turn finished. Open the session to continue.',
         'notifications.activity.requestLabels.command': 'Command',
+        'notifications.activity.permissionFallbackBody': 'A session needs your approval.',
+        'notifications.activity.userActionFallbackBody': 'A session needs your input.',
     };
     return createTextModuleMock({ translate: (key) => labels[key] ?? key });
 });
@@ -76,7 +78,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         const profile = profiles.upsertServerProfile({ serverUrl: 'https://stack.example.test', name: 'Test' });
         profiles.setActiveServerId(profile.id, { scope: 'device' });
         storage.setState({ profileScope: { serverId: profile.id, accountId: 'account-1' } });
-        storage.getState().applyLocalSettings({ localNotificationsEnabled: true, localNotificationsShowReady: true,
+        storage.getState().applyLocalSettings({ localNotificationsEnabled: true, desktopLocalNotificationsEnabled: true, localNotificationsShowReady: true,
             localNotificationsShowReadyMessageText: true, localNotificationsShowPendingPermissionRequests: true,
             localNotificationsShowPendingUserActionRequests: true });
         const session = createSessionFixture();
@@ -186,7 +188,10 @@ describe('ActivityLocalNotificationRuntime', () => {
         };
         reactNativeRuntime.platformOs = 'web';
         reactNativeRuntime.isTauri = true;
-        invokeTauri.mockImplementation(async command => command === 'desktop_show_clickable_notification');
+        invokeTauri.mockImplementation(async command => {
+            if (command === 'desktop_notification_permission_state') return 'granted';
+            return command === 'desktop_show_clickable_notification';
+        });
         setActiveViewingSessionId('session-1');
 
         try {
@@ -202,7 +207,8 @@ describe('ActivityLocalNotificationRuntime', () => {
 
             expect(sendExpoLocalNotification).not.toHaveBeenCalled();
             expect(invokeTauri).toHaveBeenCalledWith('desktop_show_clickable_notification', expect.objectContaining({
-                title: 'Ready session',
+                title: 'Happier',
+                body: 'Turn finished. Open the session to continue.',
                 data: expect.objectContaining({ sessionId: 'session-1', serverUrl: 'https://stack.example.test', accountId: 'account-1' }),
             }));
             expect(sendTauriLocalNotification).not.toHaveBeenCalled();
@@ -218,7 +224,10 @@ describe('ActivityLocalNotificationRuntime', () => {
     it('respects per-topic device-local toggles and routes tauri events to the desktop channel', async () => {
         reactNativeRuntime.platformOs = 'web';
         reactNativeRuntime.isTauri = true;
-        invokeTauri.mockImplementation(async command => command === 'desktop_show_clickable_notification');
+        invokeTauri.mockImplementation(async command => {
+            if (command === 'desktop_notification_permission_state') return 'granted';
+            return command === 'desktop_show_clickable_notification';
+        });
         storage.getState().applyLocalSettings({ localNotificationsShowReady: false });
 
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
@@ -240,8 +249,8 @@ describe('ActivityLocalNotificationRuntime', () => {
 
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
         expect(invokeTauri).toHaveBeenCalledWith('desktop_show_clickable_notification', expect.objectContaining({
-            title: 'Ready session',
-            body: 'Command: pwd',
+            title: 'Happier',
+            body: 'A session needs your approval.',
             data: expect.objectContaining({ sessionId: 'session-1', serverUrl: 'https://stack.example.test', accountId: 'account-1', requestId: 'req-7' }),
         }));
         expect(invokeTauri.mock.calls.filter(([command]) => command === 'desktop_show_clickable_notification')).toHaveLength(1);

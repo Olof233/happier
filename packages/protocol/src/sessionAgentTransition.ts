@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { SessionHandoffContextV1Schema, WorkspaceHandoffFactsV1Schema } from './sessionHandoffContext.js';
+import { SessionHandoffContextModeV1Schema, SessionHandoffContextV1Schema, WorkspaceHandoffFactsV1Schema } from './sessionHandoffContext.js';
+import { SessionWorkStateV1Schema } from './sessionWorkState/sessionWorkStateV1.js';
 import { BackendTargetRefSchema, matchesBackendTargetAgentId } from './backendTargets/backendTargetRef.js';
 
 import { ConnectedServiceBindingsV1Schema } from './connect/connectedServiceBindings.js';
@@ -144,13 +145,22 @@ export const SessionAgentTransitionRequestV1Schema = lazySchema(() => z
     input: SessionAgentTransitionInputV1Schema,
     /**
      * Optional user-confirmed/agent-suggested structured handoff context.
-     * Absent means the existing transcript-only replay is used unchanged.
+     * Absent means the Session's carried notes are inherited unchanged; an
+     * explicit empty context clears them.
      */
     handoffContext: SessionHandoffContextV1Schema.optional(),
+    /**
+     * `replace` treats handoffContext as the complete edited draft; absent or
+     * `merge` preserves legacy additive partial-supplement semantics.
+     */
+    handoffContextMode: SessionHandoffContextModeV1Schema.optional(),
   })
   .strict().superRefine((request, ctx) => {
     if (request.expectedCurrentBackendTarget && !matchesBackendTargetAgentId(request.expectedCurrentBackendTarget, request.expectedCurrentAgentId)) {
       ctx.addIssue({ code: 'custom', path: ['expectedCurrentBackendTarget'], message: 'Current Agent and backend target identities must agree.' });
+    }
+    if (request.handoffContextMode !== undefined && request.handoffContext === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['handoffContextMode'], message: 'handoffContextMode requires handoffContext.' });
     }
   }));
 export type SessionAgentTransitionRequestV1 = z.infer<typeof SessionAgentTransitionRequestV1Schema>;
@@ -524,6 +534,8 @@ export const SessionAgentTransitionBriefPreviewRequestV1Schema = lazySchema(() =
     handoffContext: SessionHandoffContextV1Schema.optional(),
     /** Read-only workspace facts captured for the transition. */
     workspaceFacts: WorkspaceHandoffFactsV1Schema.optional(),
+    /** Work-state snapshot recorded on the divider at the boundary, if any. */
+    workState: SessionWorkStateV1Schema.optional(),
   })
   .strict().superRefine((request, ctx) => {
     if (request.sourceBackendTarget && !matchesBackendTargetAgentId(request.sourceBackendTarget, request.sourceAgentId)) {

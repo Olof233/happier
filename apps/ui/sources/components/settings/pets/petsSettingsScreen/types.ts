@@ -31,13 +31,14 @@ export type LocalDevicePetRow = Readonly<{
 
 export type PetSelectedPetOverride =
     | { kind: 'inherit' }
+    | { kind: 'builtIn'; petId: string }
     | { kind: 'detectedCodexHome'; sourceKey: string }
     | { kind: 'happierManagedLocal'; sourceKey: string };
 
 export type CodexDetectionState = 'idle' | 'loading' | 'success' | 'empty' | 'error' | 'noTarget' | 'daemonMismatch';
 
 export type LocalPetRemovalDiagnostic = Readonly<{
-    code: 'daemon_forget_failed' | 'daemon_unavailable';
+    code: 'daemon_forget_failed' | 'daemon_unavailable' | 'local_forget_failed';
 }>;
 
 export type LocalPetImportDiagnostic = Readonly<{

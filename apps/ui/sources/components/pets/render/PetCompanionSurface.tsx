@@ -34,6 +34,7 @@ const PET_AMBIENT_ACTION_MAX_DELAY_MS = 18_000;
 export type PetCompanionSurfaceProps = Readonly<{
     state: PetAnimationStateV1;
     spritesheetSource?: ImageProps['source'];
+    atlasHeight?: number;
     scale?: number;
     reducedMotion?: boolean;
     active?: boolean;
@@ -49,6 +50,8 @@ export type PetCompanionSurfaceProps = Readonly<{
     }>;
     accessibilityLabel?: string;
     onActivate?: () => void | Promise<void>;
+    onHoverIn?: () => void;
+    onHoverOut?: () => void;
     onContextMenu?: (event?: {
         preventDefault?: () => void;
         stopPropagation?: () => void;
@@ -212,6 +215,7 @@ export function PetCompanionSurface(props: PetCompanionSurfaceProps): React.Reac
         if (props.state !== 'idle' && ambientState == null && reactionState == null) {
             event.preventDefault?.();
             event.stopPropagation?.();
+            void onActivate?.();
             return;
         }
         if (reactionTimeoutRef.current) {
@@ -234,6 +238,8 @@ export function PetCompanionSurface(props: PetCompanionSurfaceProps): React.Reac
                 testID={props.hitboxTestID}
                 accessibilityRole="button"
                 accessibilityLabel={props.accessibilityLabel}
+                onHoverIn={props.onHoverIn}
+                onHoverOut={props.onHoverOut}
                 onPress={triggerTapReaction}
                 style={styles.hitbox}
             >
@@ -241,6 +247,7 @@ export function PetCompanionSurface(props: PetCompanionSurfaceProps): React.Reac
                     testID={props.spriteTestID}
                     frame={frame}
                     spritesheetSource={props.spritesheetSource}
+                    atlasHeight={props.atlasHeight}
                     scale={props.scale}
                 />
             </Pressable>

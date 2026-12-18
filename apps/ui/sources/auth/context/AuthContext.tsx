@@ -1,8 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { syncLogout, syncSwitchServer } from '@/sync/sync';
+import {
+    clearPersistence,
+    loadLocalSettings,
+    saveLocalPetSourcesBySourceKey,
+    saveLocalSettings,
+} from '@/sync/domains/state/persistence';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
-import { clearPersistence, loadLocalSettings, saveLocalSettings } from '@/sync/domains/state/persistence';
 import { useApplyLocalSettings } from '@/sync/store/settingsWriters';
 import { trackLogout } from '@/track';
 import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -11,6 +16,7 @@ import { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } from 
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { storage } from '@/sync/domains/state/storageStore';
 import { parseToken } from '@/utils/auth/parseToken';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 interface AuthContextType {
     isAuthenticated: boolean;
@@ -26,6 +32,28 @@ interface AuthContextType {
     logout: () => Promise<void>;
     refreshFromActiveServer: () => Promise<void>;
 }
+
+const PRESERVED_DEVICE_LOCAL_SETTING_KEYS = [
+    'brandHeroSeenAt',
+    'hasCompletedAuthOnce',
+    'primaryModifierConfirmationBypassAcknowledged',
+    // Theme preference is a device-local setting (also editable from the signed-out pets page);
+    // account-scoped theme profile migration metadata is still cleared on logout.
+    'themePreference',
+    'petsEnabledOverride',
+    'petsSelectedPetOverride',
+    'petsCompanionPosition',
+    'petsCompanionSizeScale',
+    'petsCompanionWidthPx',
+    'petsAnimationSpeeds',
+    'desktopPetOverlayCapsuleOpacity',
+    'petsDetectCodexPets',
+    'desktopPetOverlayEnabledOverride',
+    'desktopPetOverlayVisibilityModeOverride',
+    'desktopPetOverlayAnchor',
+    'desktopPetOverlayOffset',
+    'desktopPetOverlayLocked',
+] as const satisfies readonly (keyof typeof localSettingsDefaults)[];
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -79,26 +107,47 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     const logout = React.useCallback(async () => {
         trackLogout();
         storage.setState({ sessionArchiveOperations: {} });
-        // Preserve onboarding and confirmation acknowledgements that belong to the device.
-        const { brandHeroSeenAt, hasCompletedAuthOnce, primaryModifierConfirmationBypassAcknowledged } = loadLocalSettings();
-        await clearPersistence();
-        if (brandHeroSeenAt != null || hasCompletedAuthOnce || primaryModifierConfirmationBypassAcknowledged) {
-            saveLocalSettings({
-                ...localSettingsDefaults,
-                brandHeroSeenAt,
-                hasCompletedAuthOnce,
-                primaryModifierConfirmationBypassAcknowledged,
-            });
+        // Preserve only the original device onboarding flags and explicit device-local
+        // pet/overlay preferences. Account-scoped pet source metadata includes daemonTarget
+        // (server/machine identity) and is cleared; purely device-local desktop imports have
+        // no account/server identity and survive offline.
+        const currentLocalSettings = loadLocalSettings();
+        const preservedLocalSettings = { ...localSettingsDefaults };
+        for (const key of PRESERVED_DEVICE_LOCAL_SETTING_KEYS) {
+            (preservedLocalSettings as Record<string, unknown>)[key] = currentLocalSettings[key];
         }
+        // Device-local desktop pet imports have no account/server identity and remain available
+        // offline; any legacy source carrying daemonTarget is account-scoped and cleared.
+        const currentLocalPetSources = storage.getState().localPetSourcesBySourceKey;
+        const preservedLocalPetSources = Object.fromEntries(
+            Object.entries(currentLocalPetSources).filter(([, source]) => source.desktopLocal === true),
+        );
+        await clearPersistence();
+        saveLocalSettings(preservedLocalSettings);
+        if (Object.keys(preservedLocalPetSources).length > 0) {
+            saveLocalPetSourcesBySourceKey(preservedLocalPetSources);
+        }
+        storage.setState((state) => ({
+            ...state,
+            localSettings: preservedLocalSettings,
+            localPetSourcesBySourceKey: preservedLocalPetSources,
+        }));
         await TokenStorage.removeCredentials();
         // Stopped first: a refresh landing after the retirement would write the old Account's rows back.
         stopConcurrentSessionCacheSync();
         await syncLogout();
+        storage.getState().clearPetsScope();
         setCredentials(null);
         setIsAuthenticated(false);
     }, []);
 
     const refreshFromActiveServer = React.useCallback(async () => {
+        // Desktop local mode must never auto-connect a stored account when server selection changes.
+        if (isDesktopLocalMode()) {
+            setCredentials(null);
+            setIsAuthenticated(false);
+            return;
+        }
         const nextCredentials = await switchConnectionToActiveServer();
         setCredentials(nextCredentials);
         setIsAuthenticated(Boolean(nextCredentials));
@@ -124,6 +173,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     }, [value]);
 
     useEffect(() => {
+        if (isDesktopLocalMode()) return undefined;
         const unsubscribe = subscribeActiveServer((snapshot) => {
             const serverKey = `${snapshot.serverId}|${snapshot.serverUrl}`;
             if (activeServerKeyRef.current === serverKey) return;
@@ -157,6 +207,11 @@ export function useAuth() {
         throw new Error('useAuth must be used within an AuthProvider');
     }
     return context;
+}
+
+/** For always-mounted background runtimes that may render outside a provider in tests. */
+export function useOptionalAuth(): AuthContextType | null {
+    return useContext(AuthContext) ?? null;
 }
 
 // Helper to get current auth state for non-React contexts

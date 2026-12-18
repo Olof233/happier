@@ -102,6 +102,7 @@ describe('resolveAgentInputControlLines', () => {
             'engine',
             'mode',
             'goal',
+            'handoffNotes',
             'permission',
             'actionMenu',
             'profile',

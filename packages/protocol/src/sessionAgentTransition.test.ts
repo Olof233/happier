@@ -131,6 +131,24 @@ describe('session agent transition — request', () => {
     expect(parsed.input.localId).toBe('local_01');
   });
 
+  it('carries an explicit replacement mode for complete edited handoff notes', () => {
+    const valid = SessionAgentTransitionRequestV1Schema.safeParse({
+      ...V.request.valid.minimal,
+      handoffContext: { v: 1, constraints: [{ text: 'Keep isolated', source: 'user' }] },
+      handoffContextMode: 'replace',
+    });
+    expect(valid.success).toBe(true);
+    expect(SessionAgentTransitionRequestV1Schema.safeParse({
+      ...V.request.valid.minimal,
+      handoffContextMode: 'replace',
+    }).success).toBe(false);
+    expect(SessionAgentTransitionRequestV1Schema.safeParse({
+      ...V.request.valid.minimal,
+      handoffContext: { v: 1 },
+      handoffContextMode: 'merge',
+    }).success).toBe(true);
+  });
+
   it('closes the nested mutation envelope while preserving opaque metadata', () => {
     const parsed = SessionAgentTransitionRequestV1Schema.parse(V.request.valid.withOpaqueMeta);
     expect(parsed.input.meta).toEqual({ futureComposerMetadata: { v: 2 } });

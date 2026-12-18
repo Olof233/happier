@@ -341,6 +341,7 @@ export const DaemonPetReadPreviewAssetResponseV1Schema = lazySchema(() => z.unio
       digest: z.string().min(1).max(500),
       dataBase64: z.string(),
       sizeBytes: z.number().int().min(0),
+      atlasHeight: z.number().int().min(1).max(10_000).optional(),
     })
     .passthrough(),
   z

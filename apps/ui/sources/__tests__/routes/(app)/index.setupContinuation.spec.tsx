@@ -15,6 +15,11 @@ const tauriDesktopState = vi.hoisted(() => ({ value: true }));
 vi.mock('@/utils/platform/tauri', () => ({
     isTauriDesktop: () => tauriDesktopState.value,
 }));
+// This suite covers the upstream account/setup continuation route. Desktop-local mode renders
+// the local workspace from the root route and is covered by its own workspace suites.
+vi.mock('@/utils/platform/desktopLocalMode', () => ({
+    isDesktopLocalMode: () => false,
+}));
 
 let isAuthenticated = true;
 /** R11 — the moment right after signing in, which used to be held behind the setup ground. */

@@ -9,6 +9,7 @@ import { useMachineUpdateRuns, useUnseenUpdateCompletions } from './machineUpdat
 import { buildMachineUpdateGroups, readUpdatableInstallables } from './buildMachineUpdateGroups';
 import { useAppUpdateStatus } from './useAppUpdateStatus';
 import { useThisComputerCliUpdate } from './useThisComputerCliUpdate';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 /**
  * The stable summary every always-mounted entry reads (sidebar pill, collapsed rail, phone header,
@@ -67,9 +68,17 @@ const UpdatesSummaryContext = React.createContext<UpdatesSummary>(NOTHING_TO_SHO
  * collapsed rail, phone header, Settings row, tray) reads it through `useSharedUpdatesSummary`
  * instead of rebuilding every machine's rows itself (the inbox summary pattern).
  */
-export function UpdatesSummaryProvider(props: Readonly<{ children: React.ReactNode }>) {
+function UpdatesSummaryProviderInner(props: Readonly<{ children: React.ReactNode }>) {
     const summary = useUpdatesSummary();
     return React.createElement(UpdatesSummaryContext.Provider, { value: summary }, props.children);
+}
+
+export function UpdatesSummaryProvider(props: Readonly<{ children: React.ReactNode }>) {
+    // Desktop local mode has no update checks or remote machine update facts to aggregate.
+    if (isDesktopLocalMode()) {
+        return React.createElement(UpdatesSummaryContext.Provider, { value: NOTHING_TO_SHOW }, props.children);
+    }
+    return React.createElement(UpdatesSummaryProviderInner, null, props.children);
 }
 
 export function useSharedUpdatesSummary(): UpdatesSummary {

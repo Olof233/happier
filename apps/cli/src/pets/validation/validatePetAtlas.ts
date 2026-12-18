@@ -1,3 +1,5 @@
+import { inflateSync } from 'node:zlib';
+
 import {
   inspectPetAtlasRgbaPixelsV1,
   PET_ATLAS_V1,
@@ -51,7 +53,7 @@ function isPng(bytes: Buffer): boolean {
     && bytes[7] === 0x0a;
 }
 
-function readPngInfo(bytes: Buffer): PetImageInfo | null {
+export function readPngInfo(bytes: Buffer): PetImageInfo | null {
   if (!isPng(bytes)) return null;
   return {
     mediaType: 'image/png',
@@ -89,7 +91,7 @@ function readWebpChunkInfo(bytes: Buffer, chunkOffset: number): PetImageInfo | n
   return null;
 }
 
-function readWebpInfo(bytes: Buffer): PetImageInfo | null {
+export function readWebpInfo(bytes: Buffer): PetImageInfo | null {
   if (bytes.length < 20 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') {
     return null;
   }
@@ -141,6 +143,165 @@ async function inspectImageContentWithSharp(input: Readonly<{
   }
 }
 
+export function decodePngRgba(bytes: Buffer): { width: number; height: number; data: Uint8Array } | null {
+  if (!isPng(bytes)) return null;
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let palette: Buffer | null = null;
+  let transparency: Buffer | null = null;
+  const idatChunks: Buffer[] = [];
+  while (offset + 12 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > bytes.length) return null;
+    const data = bytes.subarray(dataStart, dataEnd);
+    if (type === 'IHDR') {
+      if (length !== 13) return null;
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8]!;
+      colorType = data[9]!;
+      interlace = data[12]!;
+    } else if (type === 'PLTE') {
+      palette = data;
+    } else if (type === 'tRNS') {
+      transparency = data;
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  if (width <= 0 || height <= 0 || bitDepth !== 8 || interlace !== 0) return null;
+  const channels = colorType === 6 ? 4
+    : colorType === 2 ? 3
+      : colorType === 4 ? 2
+        : colorType === 0 ? 1
+          : colorType === 3 ? 1
+            : 0;
+  if (channels === 0) return null;
+  const expectedSize = width * height * channels;
+  if (expectedSize > 64 * 1024 * 1024) return null;
+  let inflated: Buffer;
+  try {
+    inflated = inflateSync(Buffer.concat(idatChunks));
+  } catch {
+    return null;
+  }
+  const stride = width * channels;
+  if (inflated.length < (stride + 1) * height) return null;
+  const pixels = Buffer.alloc(stride * height);
+  const paeth = (a: number, b: number, c: number): number => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y += 1) {
+    const filter = inflated[y * (stride + 1)]!;
+    const rowIn = y * (stride + 1) + 1;
+    const rowOut = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      const raw = inflated[rowIn + x]!;
+      const left = x >= channels ? pixels[rowOut + x - channels]! : 0;
+      const up = y > 0 ? pixels[rowOut - stride + x]! : 0;
+      const upLeft = y > 0 && x >= channels ? pixels[rowOut - stride + x - channels]! : 0;
+      let value: number;
+      switch (filter) {
+        case 0: value = raw; break;
+        case 1: value = raw + left; break;
+        case 2: value = raw + up; break;
+        case 3: value = raw + Math.floor((left + up) / 2); break;
+        case 4: value = raw + paeth(left, up, upLeft); break;
+        default: return null;
+      }
+      pixels[rowOut + x] = value & 0xff;
+    }
+  }
+  const rgba = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    const src = i * channels;
+    const dst = i * 4;
+    if (colorType === 6) {
+      rgba[dst] = pixels[src]!;
+      rgba[dst + 1] = pixels[src + 1]!;
+      rgba[dst + 2] = pixels[src + 2]!;
+      rgba[dst + 3] = pixels[src + 3]!;
+    } else if (colorType === 2) {
+      rgba[dst] = pixels[src]!;
+      rgba[dst + 1] = pixels[src + 1]!;
+      rgba[dst + 2] = pixels[src + 2]!;
+      rgba[dst + 3] = 255;
+    } else if (colorType === 4) {
+      const gray = pixels[src]!;
+      rgba[dst] = gray;
+      rgba[dst + 1] = gray;
+      rgba[dst + 2] = gray;
+      rgba[dst + 3] = pixels[src + 1]!;
+    } else if (colorType === 0) {
+      const gray = pixels[src]!;
+      rgba[dst] = gray;
+      rgba[dst + 1] = gray;
+      rgba[dst + 2] = gray;
+      rgba[dst + 3] = 255;
+    } else if (colorType === 3 && palette) {
+      const index = pixels[src]!;
+      if (index * 3 + 2 >= palette.length) return null;
+      rgba[dst] = palette[index * 3]!;
+      rgba[dst + 1] = palette[index * 3 + 1]!;
+      rgba[dst + 2] = palette[index * 3 + 2]!;
+      rgba[dst + 3] = transparency && index < transparency.length ? transparency[index]! : 255;
+    } else {
+      return null;
+    }
+  }
+  return { width, height, data: rgba };
+}
+
+async function inspectImageContentWithBunImage(input: Readonly<{
+  bytes: Buffer;
+  mediaType: PetAssetMediaTypeV1;
+  signal?: AbortSignal;
+}>): Promise<PetImageInfo | null> {
+  if (isAborted(input.signal)) return null;
+  // Compiled local sidecars cannot load native sharp addons. Bun's built-in image decoder
+  // normalizes PNG/WebP to PNG, which the pure decoder above turns into RGBA pixels.
+  const BunImage = (globalThis as {
+    Bun?: { Image?: new (bytes: Uint8Array) => { png: () => { toBuffer: () => Promise<Uint8Array> } } };
+  }).Bun?.Image;
+  if (typeof BunImage !== 'function') return null;
+  try {
+    const image = new BunImage(input.bytes);
+    const pngBytes = Buffer.from(await image.png().toBuffer());
+    if (isAborted(input.signal)) return null;
+    const decoded = decodePngRgba(pngBytes);
+    if (!decoded) return null;
+    const inspection = inspectPetAtlasRgbaPixelsV1({
+      data: decoded.data,
+      width: decoded.width,
+      height: decoded.height,
+      channels: 4,
+    });
+    return {
+      mediaType: input.mediaType,
+      width: decoded.width,
+      height: decoded.height,
+      contentInspected: true,
+      ...inspection,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function defaultPetImageInfoDecoder(input: Readonly<{
   bytes: Buffer;
   filename: string;
@@ -152,6 +313,10 @@ export async function defaultPetImageInfoDecoder(input: Readonly<{
   if (!headerInfo || input.strict !== true) return headerInfo;
   if (isAborted(input.signal)) return null;
   return await inspectImageContentWithSharp({
+    bytes: input.bytes,
+    mediaType: headerInfo.mediaType,
+    signal: input.signal,
+  }) ?? await inspectImageContentWithBunImage({
     bytes: input.bytes,
     mediaType: headerInfo.mediaType,
     signal: input.signal,

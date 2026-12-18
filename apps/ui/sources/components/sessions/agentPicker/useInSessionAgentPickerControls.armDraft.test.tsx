@@ -89,6 +89,7 @@ const UNSUPPORTED = {
 
 type HookProps = Readonly<{
     accountScope?: typeof SCOPE | null;
+    sessionId?: string;
     currentAgentId?: string | null;
     entries?: readonly ResolvedBackendCatalogEntry[];
     featureDecision?: SessionAgentContinuationFeatureDecision;
@@ -100,7 +101,7 @@ let controlsRenderCount = 0;
 
 async function renderControls(props: HookProps = {}) {
     const hook = await renderHook((hookProps: HookProps) => (controlsRenderCount += 1, useInSessionAgentPickerControls({
-        sessionId: 'session-1',
+        sessionId: hookProps.sessionId ?? 'session-1',
         accountScope: hookProps.accountScope === undefined ? SCOPE : hookProps.accountScope,
         currentAgentId: hookProps.currentAgentId ?? 'claude',
         currentAgentLabel: 'Claude Code',
@@ -351,6 +352,41 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         expect(hook.getCurrent().armedContinuation).toEqual(armedIntentFor('gemini'));
         expect(hook.getCurrent().armedContinuationLocalId).toEqual(expect.any(String));
         expect(hook.getCurrent().armedContinuationLocalId).not.toBe(submittedLocalId);
+    });
+
+    it('keeps optional handoff notes with the armed draft and never leaks them across account or Session scopes', async () => {
+        const handoffContext = {
+            v: 1 as const,
+            constraints: [{ text: 'Keep this note scoped', source: 'user' as const }],
+        };
+        const first = await renderControls();
+        await armTarget(first, 'agent:codex');
+        await act(async () => {
+            first.getCurrent().setArmedContinuationHandoffContext(handoffContext, 'replace');
+        });
+        expect(first.getCurrent().armedContinuationHandoffContext).toEqual(handoffContext);
+        expect(first.getCurrent().armedContinuationHandoffContextMode).toBe('replace');
+        expect(readPersistedArm()?.handoffContext).toEqual(handoffContext);
+        expect(readPersistedArm()?.handoffContextMode).toBe('replace');
+        await first.unmount();
+
+        const otherAccount = await renderControls({
+            accountScope: { serverId: 'server-1', accountId: 'other-account' },
+        });
+        expect(otherAccount.getCurrent().armedContinuation).toBeNull();
+        expect(otherAccount.getCurrent().armedContinuationHandoffContext).toBeNull();
+        await otherAccount.unmount();
+
+        const otherSession = await renderControls({ sessionId: 'session-2' });
+        expect(otherSession.getCurrent().armedContinuation).toBeNull();
+        expect(otherSession.getCurrent().armedContinuationHandoffContext).toBeNull();
+        await otherSession.unmount();
+
+        const restored = await renderControls();
+        await act(async () => { await Promise.resolve(); });
+        expect(restored.getCurrent().armedContinuationHandoffContext).toEqual(handoffContext);
+        expect(restored.getCurrent().armedContinuationHandoffContextMode).toBe('replace');
+        await restored.unmount();
     });
 
     it('asks the machine for a Session that is already armed, without waiting for the chip', async () => {

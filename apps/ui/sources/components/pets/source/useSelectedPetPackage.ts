@@ -11,12 +11,14 @@ import {
 } from '@/components/pets/source/resolveSelectedPetPackage';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { storage, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
     const petsEnabled = useSetting('petsEnabled');
     const petsSelectedPetRef = useSetting('petsSelectedPetRef');
     const petsEnabledOverride = useLocalSetting('petsEnabledOverride');
     const petsSelectedPetOverride = useLocalSetting('petsSelectedPetOverride');
+    const desktopLocal = isDesktopLocalMode();
     const accountPetsById = storage((state) => state.accountPetsById);
     const localPetSourcesBySourceKey = storage((state) => state.localPetSourcesBySourceKey);
     const companionDecision = useFeatureDecision('pets.companion');
@@ -36,21 +38,30 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
             ]),
         );
         const happierManagedLocalBySourceKey = new Map<string, SelectedPetPackageSource>();
+        const detectedCodexHomeBySourceKey = new Map<string, SelectedPetPackageSource>();
         for (const source of Object.values(localPetSourcesBySourceKey)) {
-            if (source.kind !== 'happierManagedLocal') continue;
+            if (source.kind !== 'happierManagedLocal' && source.kind !== 'detectedCodexHome') continue;
             const entry = {
                 kind: source.kind,
                 sourceKey: source.sourceKey,
+                petId: source.petId,
+                displayName: source.displayName,
                 mediaType: source.mediaType,
                 digest: source.digest,
-                daemonTarget: source.daemonTarget,
+                ...(source.daemonTarget ? { daemonTarget: source.daemonTarget } : {}),
+                ...(source.desktopLocal === true ? { desktopLocal: true as const } : {}),
             };
-            happierManagedLocalBySourceKey.set(source.sourceKey, entry);
+            if (source.kind === 'happierManagedLocal') {
+                happierManagedLocalBySourceKey.set(source.sourceKey, entry);
+            } else {
+                detectedCodexHomeBySourceKey.set(source.sourceKey, entry);
+            }
         }
 
         return resolveSelectedPetPackage({
             companionDecision,
             syncDecision,
+            desktopLocal,
             accountSettings: {
                 petsEnabled,
                 petsSelectedPetRef,
@@ -64,11 +75,13 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
                 builtInFallbackPetId: DEFAULT_BUILT_IN_PET_ID,
                 builtInPetIds: BUILT_IN_PET_IDS,
                 happierManagedLocalBySourceKey,
+                detectedCodexHomeBySourceKey,
             },
         });
     }, [
         accountPetsById,
         companionDecision,
+        desktopLocal,
         localPetSourcesBySourceKey,
         petsEnabled,
         petsEnabledOverride,

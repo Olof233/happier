@@ -69,6 +69,17 @@ journal filename during rollback, so ordinary pending mutations remain available
 and recovered transcript rows are held for the next upgrade. If the newer CLI
 finds history in the original file, it moves that history before trying to send
 it. The outbox restores the recorded queue order when it loads both files.
+Live transcript observations use the same released journal key and preserve the
+exact provider identifiers in the message payload. Ready notices keep the
+existing session event representation when delivered through the journal.
+
+A current CLI can include the exact Pending identities it holds in its existing
+provider claim. An identity with live provider acceptance lets the current
+publisher request the next eligible explicit action while the earlier settlement
+waits in the session outbox. The relay replies with status for the requested
+identities. Earlier relays ignore these optional request fields and keep their
+usual rejoin behavior. Earlier clients omit them and receive the same claim
+behavior they used before. Inherited claims still use the existing recovery path.
 
 - New readers accept supported old shapes; new writes use the canonical current shape.
 - Old readers need to accept new writes only when coexistence, independent component rollout, or rollback makes that direction reachable.
@@ -254,7 +265,7 @@ cohorts, or a global cutover.
 
 For desktop setup and managed-CLI/service state, the `desktop-setup` suite
 (`scripts/release/release-assets-e2e/README.md`; it gates the production desktop
-publish in `build-tauri.yml`, using the candidate CLI release) runs the
+publish at the `desktop:validate` release node, using the candidate CLI release) runs the
 hsetup shipped in a Linux desktop artifact against a fresh systemd machine, and
 upgrades a machine set up by the previous published stable desktop + CLI (pinned
 immutable tags) to the candidate. It proves the Linux systemd user-service path
@@ -573,9 +584,12 @@ capability method and its direct-session source schema rejects `{ kind: 'acpSess
 Updated UIs therefore probe `daemon.directSessions.acpSessionList.capability.get` through
 the canonical machine direct-sessions operation before sending that source. A missing method
 degrades only ACP candidate listing to `provider_unavailable`; legacy direct-session listing
-continues unchanged. Updated daemons advertise protocol version 1 with `resumeOnly: true`.
-That capability authorizes candidate listing for resume and nothing else: it does not imply
-transcript import, following, takeover, terminal identity, linking, or writer safety.
+continues unchanged. Updated daemons advertise protocol version 1 with `resumeOnly: true`
+for the source kind. The released `cli-v0.2.27` and `cli-v0.2.27-preview.1` daemons
+advertise that capability and reject Goose at candidate-request schema validation because
+their provider ID enum predates Goose. If a locally validated ACP candidate request receives
+that bare `invalid_request` response, the app shows that the machine needs an update. The
+capability applies to candidate listing for resume only.
 
 The probe can be removed only when daemons predating this method are no longer supported.
 Directory validation remains daemon-owned after successful negotiation, and a relative `cwd`

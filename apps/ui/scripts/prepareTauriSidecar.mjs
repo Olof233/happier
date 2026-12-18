@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { ensureWorkspacePackagesBuiltForComponent as ensureWorkspacePackagesBuiltForComponentDefault } from '../../stack/scripts/utils/proc/pm.mjs';
@@ -74,54 +74,23 @@ export async function ensureTauriWatcherIgnoreFile({
   return ignoreFilePath;
 }
 
-export async function ensureTauriSidecarEntrypointFile({
-  srcTauriDir = join(uiDir, 'src-tauri'),
-  bootstrapDistBinDir = join(bootstrapDir, 'dist', 'bin'),
-  readFileImpl = readFile,
-  writeFileImpl = writeFile,
-} = {}) {
-  const sourcePath = join(bootstrapDistBinDir, 'hsetup.js');
-  const targetPath = join(srcTauriDir, 'binaries', 'hsetup.js');
-  const targetDir = dirname(targetPath);
-
-  await mkdir(targetDir, { recursive: true });
-  const sourceContent = await readFileImpl(sourcePath, 'utf8');
-  await writeFileImpl(targetPath, sourceContent, 'utf8');
-  return targetPath;
-}
-
-export async function ensureTauriSidecarRuntimeFiles({
-  srcTauriDir = join(uiDir, 'src-tauri'),
-  bootstrapDistDir = join(bootstrapDir, 'dist'),
-  cpImpl = cp,
-} = {}) {
-  await mkdir(srcTauriDir, { recursive: true });
-
-  const copiedTargets = [];
-  for (const relativeDir of ['systemTasks', 'ssh', join('integrations', 'tailscale')]) {
-    const sourcePath = join(bootstrapDistDir, relativeDir);
-    const targetPath = join(srcTauriDir, relativeDir);
-    await cpImpl(sourcePath, targetPath, { recursive: true, force: true });
-    copiedTargets.push(targetPath);
-  }
-
-  return copiedTargets;
-}
-
 const uiDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const repoRoot = dirname(dirname(uiDir));
-const bootstrapDir = join(repoRoot, 'apps', 'bootstrap');
+const cliDir = join(repoRoot, 'apps', 'cli');
 
+/**
+ * Local desktop builds bundle only the local source sidecar. The legacy upstream hsetup helper
+ * remains in `apps/bootstrap` for non-desktop compatibility but is not built, copied, or bundled
+ * into local Tauri artifacts.
+ */
 export async function prepareTauriSidecar({
   env = process.env,
   platform = process.platform,
   ensureWorkspacePackagesBuiltForComponent = ensureWorkspacePackagesBuiltForComponentDefault,
-  ensureTauriSidecarEntrypointFileImpl = ensureTauriSidecarEntrypointFile,
-  ensureTauriSidecarRuntimeFilesImpl = ensureTauriSidecarRuntimeFiles,
   spawnSyncImpl = spawnSync,
 } = {}) {
   await ensureWorkspacePackagesBuiltForComponent(uiDir, { quiet: false, env });
-  await ensureWorkspacePackagesBuiltForComponent(bootstrapDir, { quiet: false, env });
+  await ensureWorkspacePackagesBuiltForComponent(cliDir, { quiet: false, env });
   await ensureTauriWatcherIgnoreFile();
 
   const bunTarget = resolveBunTargetForTauriBuildEnv(env);
@@ -130,9 +99,9 @@ export async function prepareTauriSidecar({
     ...(bunTarget ? { HAPPIER_BUN_TARGET: bunTarget } : {}),
   };
 
-  const result = spawnSyncImpl(
+  const localSidecarResult = spawnSyncImpl(
     'yarn',
-    ['-s', 'workspace', '@happier-dev/bootstrap', 'build:binary'],
+    ['-s', 'workspace', '@happier-dev/cli', 'build:sourcepet-local-sidecar'],
     {
       stdio: 'inherit',
       env: nextEnv,
@@ -140,20 +109,10 @@ export async function prepareTauriSidecar({
       ...(platform === 'win32' ? { shell: true } : {}),
     },
   );
-
-  if (result.error) {
-    throw result.error;
+  if (localSidecarResult.error) {
+    throw localSidecarResult.error;
   }
-
-  await ensureTauriSidecarRuntimeFilesImpl({
-    srcTauriDir: join(uiDir, 'src-tauri'),
-    bootstrapDistDir: join(bootstrapDir, 'dist'),
-  });
-  await ensureTauriSidecarEntrypointFileImpl({
-    srcTauriDir: join(uiDir, 'src-tauri'),
-    bootstrapDistBinDir: join(bootstrapDir, 'dist', 'bin'),
-  });
-  return result.status ?? 1;
+  return localSidecarResult.status ?? 1;
 }
 
 async function run() {

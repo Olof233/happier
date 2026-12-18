@@ -48,6 +48,7 @@ describe('DesktopPetOverlayRuntime', () => {
                     inputLocked: false,
                     anchor: 'bottomRight',
                 }}
+                desktopPetWidthPx={224}
             />,
         );
 
@@ -57,6 +58,7 @@ describe('DesktopPetOverlayRuntime', () => {
             window: { width: 192, height: 208 },
             nativeMouseTrackingEnabled: false,
             activity: idleActivity,
+            desktopPetWidthPx: 224,
             policy: {
                 enabled: false,
                 alwaysOnTop: true,

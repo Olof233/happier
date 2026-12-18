@@ -126,6 +126,50 @@ describe('previewSessionAgentTransitionBrief', () => {
     }));
   });
 
+  it('rebuilds recorded work state from the divider rather than today’s live metadata', async () => {
+    mocks.resolveReplaySeedDraft.mockReset();
+    mocks.resolveReplaySeedDraft.mockResolvedValue({
+      status: 'seeded',
+      seedDraft: 'REBUILT WITH WORK STATE',
+      dialog: [],
+      summaryText: null,
+      sourceCutoffSeqInclusive: 29_979,
+      referencedSessionMediaWorkspacePaths: [],
+    });
+    const recordedWorkState = {
+      v: 1 as const,
+      backendId: 'claude',
+      updatedAt: 10,
+      items: [{
+        id: 'task-1',
+        kind: 'task' as const,
+        origin: 'vendor' as const,
+        status: 'active' as const,
+        title: 'Recorded handoff task',
+        updatedAt: 10,
+      }],
+    };
+    const preview = await previewSessionAgentTransitionBrief({
+      credentials: CREDENTIALS,
+      request: { ...REQUEST, workState: recordedWorkState },
+      deps: buildDeps({
+        decryptSessionMetadata: vi.fn(() => ({
+          path: '/w',
+          sessionWorkStateV1: {
+            ...INCUMBENT_WORK_STATE,
+            items: [{ ...INCUMBENT_WORK_STATE.items[0], title: 'Later live task' }],
+          },
+        })) as never,
+        buildActivationBrief: buildSessionAgentTransitionActivationBrief,
+      }),
+    });
+    expect(preview).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: 'REBUILT WITH WORK STATE' });
+    expect(mocks.resolveReplaySeedDraft).toHaveBeenCalledWith(expect.objectContaining({
+      workState: recordedWorkState,
+    }));
+    expect(JSON.stringify(mocks.resolveReplaySeedDraft.mock.calls[0]?.[0])).not.toContain('Later live task');
+  });
+
   it('reports an empty source as empty, not as a rebuilt brief', async () => {
     const preview = await previewSessionAgentTransitionBrief({
       credentials: CREDENTIALS,

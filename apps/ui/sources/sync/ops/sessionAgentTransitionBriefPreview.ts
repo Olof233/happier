@@ -4,6 +4,7 @@ import {
     type SessionAgentTransitionBriefPreviewV1,
     type BackendTargetRefV1,
     type SessionHandoffContextV1,
+    type SessionWorkStateV1,
     type WorkspaceHandoffFactsV1,
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -54,6 +55,7 @@ export type PreviewSessionAgentTransitionBriefOnMachineInput = Readonly<{
     targetBackendTarget?: BackendTargetRefV1;
     handoffContext?: SessionHandoffContextV1;
     workspaceFacts?: WorkspaceHandoffFactsV1;
+    workState?: SessionWorkStateV1;
 }>;
 
 /**
@@ -81,6 +83,7 @@ export async function previewSessionAgentTransitionBriefOnMachine(
         ...(input.targetBackendTarget ? { targetBackendTarget: input.targetBackendTarget } : {}),
         ...(input.handoffContext ? { handoffContext: input.handoffContext } : {}),
         ...(input.workspaceFacts ? { workspaceFacts: input.workspaceFacts } : {}),
+        ...(input.workState ? { workState: input.workState } : {}),
     });
     let raw: unknown;
     try {

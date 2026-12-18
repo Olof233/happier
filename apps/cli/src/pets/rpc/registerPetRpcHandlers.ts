@@ -26,7 +26,10 @@ export function registerPetRpcHandlers(params: Readonly<{
     params.resolveCompanionFeatureEnabled ?? createPetCompanionFeatureGateResolver();
   const resolvePetsSyncEnabled =
     params.resolvePetsSyncEnabled ?? createPetSyncFeatureGateResolver();
-  const localGate = async () => ({ rateLimiter });
+  const companionGate = async () => ({
+    companionFeatureEnabled: await resolveCompanionFeatureEnabled(),
+    rateLimiter,
+  });
   const accountImportGate = async () => ({
     companionFeatureEnabled: await resolveCompanionFeatureEnabled(),
     petsSyncEnabled: await resolvePetsSyncEnabled(),
@@ -34,14 +37,14 @@ export function registerPetRpcHandlers(params: Readonly<{
   });
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES, async (raw) => handleDiscoverPets(raw, {
     discoveryCache,
-    ...(await localGate()),
+    ...(await companionGate()),
   }));
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.VALIDATE_PACKAGE, async (raw) => handleValidatePetPackage(raw, {
-    ...(await localGate()),
+    ...(await companionGate()),
   }));
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE, async (raw) => handleImportLocalPetPackage(raw, {
     discoveryCache,
-    ...(await localGate()),
+    ...(await companionGate()),
   }));
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE, async (raw) => handleImportAccountPetPackage(raw, {
     discoveryCache,
@@ -50,14 +53,10 @@ export function registerPetRpcHandlers(params: Readonly<{
   }));
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE, async (raw) => handleForgetLocalPetPackage(raw, {
     discoveryCache,
-    ...(await localGate()),
-  }));
-  params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.INSPECT_LOCAL_DIRECTORY, async (raw) => handleInspectLocalDirectoryPetPackage(raw, {
-    discoveryCache,
-    ...(await localGate()),
+    ...(await companionGate()),
   }));
   params.rpcHandlerManager.registerHandler(PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET, async (raw) => handleReadPetPreviewAsset(raw, {
     discoveryCache,
-    ...(await localGate()),
+    ...(await companionGate()),
   }));
 }

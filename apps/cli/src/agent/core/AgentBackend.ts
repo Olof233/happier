@@ -88,6 +88,17 @@ export type AgentTurnLivenessProbeResult = Readonly<{
 export type AgentCancelOptions = Readonly<{ sessionEnding?: boolean }>;
 
 /**
+ * Reliable provider-side evidence that a submitted prompt was accepted. Transport writes,
+ * provider-local backend identifiers, and queueing into a local stream are not acceptance.
+ */
+export type AgentPromptAcceptance = Readonly<{
+  accepted: true;
+  /** Provider-attributed run identity when the provider exposes one. Never a backend-local id. */
+  runId: string | null;
+  basis: 'provider_ack' | 'provider_progress' | 'provider_echo';
+}>;
+
+/**
  * Universal interface for agent backends.
  *
  * All agent implementations (Claude, Codex, Gemini, etc.) should implement
@@ -132,6 +143,13 @@ export interface AgentBackend {
    * @param prompt - The user's prompt text
    */
   sendPrompt(sessionId: SessionId, prompt: string): Promise<void>;
+
+  /**
+   * Submit a prompt and resolve only after reliable provider acceptance evidence. Backends
+   * without this method keep sendPrompt for existing callers; local chat does not infer
+   * acceptance from sendPrompt resolution alone.
+   */
+  sendPromptWithAcceptance?(sessionId: SessionId, prompt: string): Promise<AgentPromptAcceptance>;
 
   /**
    * Send a structured prompt payload to an existing session.

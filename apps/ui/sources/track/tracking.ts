@@ -5,6 +5,7 @@ import type { FeatureId } from '@happier-dev/protocol';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 import { readCurrentAppVersion } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 const ANALYTICS_FEATURE_ID = 'app.analytics' as const satisfies FeatureId;
 
@@ -93,6 +94,6 @@ function createTrackingClient(apiKey: string): PostHog {
     return client;
 }
 
-export const tracking = (config.postHogKey && getFeatureBuildPolicyDecision(ANALYTICS_FEATURE_ID) !== 'deny')
+export const tracking = (!isDesktopLocalMode() && config.postHogKey && getFeatureBuildPolicyDecision(ANALYTICS_FEATURE_ID) !== 'deny')
     ? createTrackingClient(config.postHogKey)
     : null;

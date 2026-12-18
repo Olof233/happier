@@ -76,6 +76,22 @@ function withAtlasFrame(state: PetAnimationStateV1, row: number, frame: number):
     };
 }
 
+function resolveLoopedFrame(
+    row: (typeof PET_ANIMATION_ROWS_V1)[number],
+    elapsedMs: number,
+    multiplier: number,
+    speed: number,
+): ResolvedPetAnimationFrame {
+    const durationsMs = scaleDurationsMs(row.durationsMs, multiplier, speed);
+    const totalDurationMs = resolveRowTotalDurationMs(durationsMs);
+    const loopElapsedMs = totalDurationMs > 0 ? elapsedMs % totalDurationMs : 0;
+    return withAtlasFrame(
+        row.state,
+        row.row,
+        resolveFrameFromDurations(durationsMs, loopElapsedMs),
+    );
+}
+
 export function resolvePetAnimationTimeline(input: ResolvePetAnimationTimelineInput): ResolvedPetAnimationFrame {
     const elapsedMs = normalizeElapsedMs(input.elapsedMs);
     const requestedRow = resolveAnimationRow(input.state);
@@ -84,31 +100,28 @@ export function resolvePetAnimationTimeline(input: ResolvePetAnimationTimelineIn
     }
 
     const speed = resolvePetCompanionAnimationSpeed(input.animationSpeeds, requestedRow.state);
+    const idleRow = resolveAnimationRow('idle');
+    const idleSpeed = resolvePetCompanionAnimationSpeed(input.animationSpeeds, idleRow.state);
 
+    // SourcePet keeps thinking/running active for the entire run and applies the 6x
+    // multiplier only to idle. Other actions loop three times, then hand any leftover
+    // elapsed time to idle playback at idle's independent speed.
     if (requestedRow.state === 'idle') {
-        const idleDurationsMs = scaleDurationsMs(
-            requestedRow.durationsMs,
-            PET_IDLE_DURATION_MULTIPLIER,
-            speed,
-        );
-        const totalDurationMs = resolveRowTotalDurationMs(idleDurationsMs);
-        const loopElapsedMs = totalDurationMs > 0 ? elapsedMs % totalDurationMs : 0;
-        return withAtlasFrame(
-            requestedRow.state,
-            requestedRow.row,
-            resolveFrameFromDurations(idleDurationsMs, loopElapsedMs),
-        );
+        return resolveLoopedFrame(requestedRow, elapsedMs, PET_IDLE_DURATION_MULTIPLIER, speed);
+    }
+    if (requestedRow.state === 'running') {
+        return resolveLoopedFrame(requestedRow, elapsedMs, 1, speed);
     }
 
-    const actionDurationsMs = scaleDurationsMs(requestedRow.durationsMs, 1, speed);
-    const actionDurationMs = resolveRowTotalDurationMs(actionDurationsMs);
+    const actionDurationMs = resolveRowTotalDurationMs(requestedRow.durationsMs) / speed;
     const actionWindowMs = actionDurationMs * PET_ACTION_LOOP_COUNT;
     if (actionDurationMs <= 0 || elapsedMs >= actionWindowMs) {
-        const idle = resolveAnimationRow('idle');
-        return withAtlasFrame(idle.state, idle.row, 0);
+        const remainingElapsedMs = Math.max(0, elapsedMs - actionWindowMs);
+        return resolveLoopedFrame(idleRow, remainingElapsedMs, PET_IDLE_DURATION_MULTIPLIER, idleSpeed);
     }
 
     const loopElapsedMs = elapsedMs % actionDurationMs;
+    const actionDurationsMs = scaleDurationsMs(requestedRow.durationsMs, 1, speed);
     return withAtlasFrame(
         requestedRow.state,
         requestedRow.row,

@@ -28,6 +28,8 @@ const routerParams = vi.hoisted(() => ({
     current: {} as Record<string, string | string[] | undefined>,
 }));
 
+const tauriDesktopState = vi.hoisted(() => ({ value: false }));
+
 const authMock = vi.hoisted(() => ({
     isAuthenticated: false,
     login: vi.fn(async () => {}),
@@ -256,7 +258,8 @@ vi.mock('@/sync/domains/server/serverConfig', () => ({
 }));
 
 vi.mock('@/utils/platform/tauri', () => ({
-    isTauriDesktop: () => true,
+    isTauriDesktop: () => tauriDesktopState.value,
+    invokeTauri: vi.fn(async () => null),
 }));
 
 vi.mock('@/utils/system/fireAndForget', () => ({
@@ -362,6 +365,7 @@ describe('unauthenticated route shell integration', () => {
         reactNativeState.platformOs = 'web';
         routerParams.current = {};
         tokenStorageState.pendingExternalAuthState = null;
+        tauriDesktopState.value = false;
         authMock.isAuthenticated = false;
         authMock.login.mockClear();
         authMock.loginWithCredentials.mockClear();
@@ -434,6 +438,18 @@ describe('unauthenticated route shell integration', () => {
 
         await screen.pressByTestIdAsync('welcome-footer-relay-action');
         expect(routerMocks.push).toHaveBeenCalledWith('/setup?openCustom=1');
+    });
+
+    it('renders the desktop local workspace at the default route without welcome or server probes', async () => {
+        tauriDesktopState.value = true;
+
+        const screen = await renderWelcomeScreen();
+
+        expect(screen.findByTestId('desktop-local-workspace-home')).toBeTruthy();
+        expect(screen.findAllByTestId('unauth-shell-route-welcome')).toHaveLength(0);
+        expect(getServerFeaturesSnapshotMock).not.toHaveBeenCalled();
+        expect(runtimeFetchMock).not.toHaveBeenCalled();
+        expect(authMock.login).not.toHaveBeenCalled();
     });
 
     it('shows a specific friendly message when account creation races a signup-disabled server', async () => {
@@ -510,6 +526,7 @@ describe('unauthenticated route shell integration', () => {
     });
 
     it('does not show the mobile brand hero on restore, setup, or mtls deep-link routes', async () => {
+        tauriDesktopState.value = true;
         const { default: RestoreRoute } = await import('@/app/(app)/restore/index');
         const restoreScreen = await renderScreen(<RestoreRoute />);
 

@@ -10,20 +10,16 @@ import { createCanonicalFingerprintFromExpoFingerprint } from './canonical-finge
 const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..');
 const script = path.join(repoRoot, 'scripts', 'pipeline', 'expo', 'ota-update.mjs');
 
-test('dev OTA prepares candidate bytes without secrets and publishes them from trusted control', () => {
-  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'publish-ui-mobile-dev.yml'), 'utf8'));
-  const prepare = workflow.jobs?.prepare_ota;
-  const publish = workflow.jobs?.publish_ota;
-  assert.ok(prepare, 'missing secret-free OTA preparation job');
+test('hosted OTA prepares without credentials and publishes from the admitted control checkout', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
+  const prepare = workflow.jobs.release_node_linux_untrusted;
+  const publish = workflow.jobs.release_node_linux_release_shared;
   assert.equal(prepare.environment, undefined);
   assert.doesNotMatch(JSON.stringify(prepare), /EXPO_TOKEN|secrets\./);
-  assert.match(JSON.stringify(prepare), /--phase prepare/);
-  assert.ok(publish, 'missing trusted OTA publisher job');
   assert.equal(publish.environment, 'release-shared');
-  assert.match(JSON.stringify(publish), /job\.workflow_sha/);
-  assert.match(JSON.stringify(publish), /--phase publish/);
+  assert.match(JSON.stringify(publish), /steps\.admit\.outputs\.control_sha/);
   assert.match(JSON.stringify(publish), /EXPO_TOKEN/);
-  assert.doesNotMatch(JSON.stringify(workflow.jobs?.publish), /ui-mobile-release.*--action ota|Expo OTA update/);
+  assert.equal(prepare.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with['include-hidden-files'], true);
 });
 
 function writeExecutable(filePath, content) {
@@ -45,13 +41,15 @@ function createStubBin(root) {
     '  exit 0',
     'fi',
     'if [[ " $* " == *" expo export "* ]]; then',
-    '  out=""',
+    '  out=""; maps=0',
     '  while [[ $# -gt 0 ]]; do',
+    '    if [[ "$1" == "--source-maps" ]]; then maps=1; fi',
     '    if [[ "$1" == "--output-dir" ]]; then out="$2"; shift 2; else shift; fi',
     '  done',
     '  mkdir -p "$out/assets"',
     '  printf "%s\n" "prepared bundle" > "$out/bundle.js"',
     '  printf "%s\n" "prepared asset" > "$out/assets/a.txt"',
+    '  if [[ "$maps" == 1 ]]; then printf "{}\n" > "$out/bundle.js.map"; fi',
     'fi',
     '',
   ].join('\n'));
@@ -90,7 +88,7 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     assert.equal(prepared.sourceSha, sourceSha);
     assert.equal(prepared.environment, 'internalpreview');
     assert.equal(prepared.platform, 'android');
-    assert.ok(Array.isArray(prepared.files) && prepared.files.length >= 2);
+    assert.ok(prepared.files.some(({ path }) => path === 'bundle.js.map'));
     const message = 'release $(touch /tmp/happier-ota-message-injection) `id`';
     run(['--phase', 'publish', '--environment', 'internalpreview', '--platform', 'android', '--message', message, '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv);
     const log = fs.readFileSync(stub.logPath, 'utf8');

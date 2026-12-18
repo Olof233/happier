@@ -52,7 +52,7 @@ test('terminal deduplication survives changed sequence, replay and process resta
  const restarted = new NotificationLedger(f.file);
  await restarted.observe(input([completed]), f.deliver);
  await restarted.observe({ ...input([completed]), transitions: [completed] }, f.deliver);
- assert.deepEqual(f.notices, [{ key: '["a","same","r1","completed"]', sourceId: 'a', sessionId: 'same', sessionKey: 'a\0same', runId: 'r1', kind: 'completed', sequence: 4, sourceName: 'Source A' }]);
+ assert.deepEqual(f.notices, [{ key: '["a","same","r1","completed"]', sourceId: 'a', sourceAdapter: 'test', sessionId: 'same', sessionKey: 'a\0same', runId: 'r1', kind: 'completed', sequence: 4, sourceName: 'Source A' }]);
 });
 
 test('waiting and derived unconfirmed use sequence keys and do not repeat on ticks', async t => {
@@ -192,7 +192,7 @@ test('ledger limit never evicts history and blocks both baseline and new deliver
  assert.throws(() => new NotificationLedger(f.file, 0));
 });
 
-test('titles require explicit opt in and valid alias or metadata, and never enter the journal', async t => {
+test('titles require explicit opt in and only valid explicit aliases, and never enter the journal', async t => {
  const f = await fixture(t);
  await f.ledger.observe(input(), f.deliver);
  const metadata = session({ kind: 'waiting', title: 'Explicit metadata' });
@@ -201,7 +201,7 @@ test('titles require explicit opt in and valid alias or metadata, and never ente
  await f.ledger.observe({ ...input([session({ kind: 'completed', title: 'Explicit metadata' })], { ...enabled, showTitles: true }), aliases: { 'a\0same': '  Local alias  ' } }, f.deliver);
  assert.equal(f.notices[1].title, 'Local alias');
  await f.ledger.observe({ ...input([session({ kind: 'failed', runId: 'r2', title: 'Safe metadata' })], { ...enabled, showTitles: true }), aliases: { 'a\0same': 'Invalid\nAlias' } }, f.deliver);
- assert.equal(f.notices[2].title, 'Safe metadata');
+ assert.equal(Object.hasOwn(f.notices[2], 'title'), false);
  await f.ledger.observe(input([session({ kind: 'cancelled', runId: 'r3', title: 'secret\nbody' })], { ...enabled, showTitles: true }), f.deliver);
  assert.equal(Object.hasOwn(f.notices[3], 'title'), false);
  const journal = await readFile(f.file, 'utf8');

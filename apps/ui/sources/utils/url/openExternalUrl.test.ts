@@ -24,28 +24,21 @@ vi.mock('react-native', async () => {
 });
 
 describe('openExternalUrl', () => {
-  it('opens web links with the system browser on Tauri desktop', async () => {
+  it('refuses web links on local Tauri desktop without an opener plugin or webview fallback', async () => {
     tauriState.isDesktop = true;
     tauriInvokeSpy.mockClear();
-    const { openExternalUrl } = await import('./openExternalUrl');
-    try {
-      await expect(openExternalUrl('https://example.com', { platformOS: 'web' })).resolves.toBe(true);
-      expect(tauriInvokeSpy).toHaveBeenCalledWith('plugin:opener|open_url', { url: 'https://example.com' });
-    } finally {
-      tauriState.isDesktop = false;
-    }
-  });
-
-  it('reports a desktop opener failure instead of falling back to the webview', async () => {
-    tauriState.isDesktop = true;
-    tauriInvokeSpy.mockImplementationOnce(async () => { throw new Error('opener unavailable'); });
-    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    openUrlSpy.mockClear();
+    const openSpy = vi.fn();
+    const prev = (globalThis as any).open;
+    (globalThis as any).open = openSpy;
     const { openExternalUrl } = await import('./openExternalUrl');
     try {
       await expect(openExternalUrl('https://example.com', { platformOS: 'web' })).resolves.toBe(false);
-      expect(report).toHaveBeenCalledOnce();
+      expect(tauriInvokeSpy).not.toHaveBeenCalledWith('plugin:opener|open_url', expect.anything());
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(openUrlSpy).not.toHaveBeenCalled();
     } finally {
-      report.mockRestore();
+      (globalThis as any).open = prev;
       tauriState.isDesktop = false;
     }
   });

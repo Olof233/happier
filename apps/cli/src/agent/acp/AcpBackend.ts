@@ -36,6 +36,7 @@ import type {
   AgentCancelOptions,
   AgentMessage,
   AgentMessageHandler,
+  AgentPromptAcceptance,
   SessionId,
   StartSessionResult,
   McpServerConfig,
@@ -235,13 +236,16 @@ const PROMPT_CANCEL_SETTLEMENT_TIMEOUT_MS = 5_000;
 const GRACEFUL_TEARDOWN_BOUND_MS = 2_000;
 
 /** Apply the native teardown budget, preserve operation failures, and clear the losing deadline timer. */
-async function withGracefulTeardownBound(call: Promise<unknown>): Promise<'settled' | 'timed_out'> {
+async function withGracefulTeardownBound(
+  call: Promise<unknown>,
+  timeoutMs: number = GRACEFUL_TEARDOWN_BOUND_MS,
+): Promise<'settled' | 'timed_out'> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
       call.then(() => 'settled' as const),
       new Promise<'timed_out'>(resolve => {
-        timer = setTimeout(() => resolve('timed_out'), GRACEFUL_TEARDOWN_BOUND_MS);
+        timer = setTimeout(() => resolve('timed_out'), timeoutMs);
       }),
     ]);
   } finally {
@@ -1000,6 +1004,52 @@ function readAcpListedSessionUpdatedAtMs(value: unknown): number | null {
 /** ACP's JSON-RPC "Resource not found"; on `session/load` it means the native conversation is gone. */
 const ACP_RESOURCE_NOT_FOUND_ERROR_CODE = -32002;
 
+
+type AcpPromptAcceptanceWaiter = {
+  promise: Promise<AgentPromptAcceptance>;
+  resolve: (value: AgentPromptAcceptance) => void;
+  reject: (error: Error) => void;
+  settled: boolean;
+};
+
+function createAcpPromptAcceptanceWaiter(): AcpPromptAcceptanceWaiter {
+  let resolve!: (value: AgentPromptAcceptance) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<AgentPromptAcceptance>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  const waiter: AcpPromptAcceptanceWaiter = {
+    promise,
+    resolve: (value) => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      resolve(value);
+    },
+    reject: (error) => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      reject(error);
+    },
+    settled: false,
+  };
+  return waiter;
+}
+
+function readAcpPromptResponseRunId(response: unknown): string | null {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
+  const meta = (response as Record<string, unknown>)._meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+  const record = meta as Record<string, unknown>;
+  for (const key of ['turnId', 'turn_id', 'runId', 'run_id', 'providerTurnId']) {
+    const value = record[key];
+    if (typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 1024) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
 export class AcpBackend implements AgentBackend {
   private listeners: AgentMessageHandler[] = [];
   private readonly providerTurnEventListeners = new Set<() => void>();
@@ -1034,6 +1084,9 @@ export class AcpBackend implements AgentBackend {
   private failedTurnContinuation: AcpFailedTurnContinuationDecider | null = null;
   /** Pending permission requests that need response */
   private pendingPermissions = new Map<string, (response: RequestPermissionResponse) => void>();
+  /** One-shot waiter installed by sendPromptWithAcceptance; never used by legacy callers. */
+  private nextPromptAcceptanceWaiter: AcpPromptAcceptanceWaiter | null = null;
+  private activePromptAcceptanceWaiter: AcpPromptAcceptanceWaiter | null = null;
 
   /** Map from permission request ID to real tool call ID for tracking */
   private permissionToToolCallMap = new Map<string, string>();
@@ -3047,6 +3100,11 @@ export class AcpBackend implements AgentBackend {
         this.firstSessionUpdateSincePromptResolver = null;
         resolve();
       }
+      this.settleActivePromptAcceptance({
+        accepted: true,
+        runId: null,
+        basis: 'provider_progress',
+      });
       // Treat response-completion timeouts as a stall budget: as long as ACP session/update
       // traffic keeps arriving, continue waiting.
       this.bumpResponseCompletionTimeout();
@@ -3953,7 +4011,22 @@ export class AcpBackend implements AgentBackend {
     this.responseCompletionTimeout.unref?.();
   }
 
+  private settleActivePromptAcceptance(value: AgentPromptAcceptance): void {
+    const waiter = this.activePromptAcceptanceWaiter;
+    if (!waiter) return;
+    this.activePromptAcceptanceWaiter = null;
+    waiter.resolve(value);
+  }
+
+  private rejectActivePromptAcceptance(error: unknown): void {
+    const waiter = this.activePromptAcceptanceWaiter;
+    if (!waiter) return;
+    this.activePromptAcceptanceWaiter = null;
+    waiter.reject(error instanceof Error ? error : new Error(String(error)));
+  }
+
   private failPendingResponseWait(error: Error): void {
+    this.rejectActivePromptAcceptance(error);
     // Multiple sources can surface the same underlying failure (stderr parsing, transport errors, process exit).
     // Preserve the first error to keep `waitForResponseComplete()` deterministic and avoid churn.
     if (this.responseCompletionError) {
@@ -4007,6 +4080,36 @@ export class AcpBackend implements AgentBackend {
     await this.sendPromptWithEvidence(sessionId, prompt);
   }
 
+  async sendPromptWithAcceptance(sessionId: SessionId, prompt: string): Promise<AgentPromptAcceptance> {
+    if (this.nextPromptAcceptanceWaiter || this.activePromptAcceptanceWaiter) {
+      throw new AcpPromptSubmissionPhaseError(
+        'rejected_before_effect',
+        new Error('Previous ACP prompt acceptance is still pending'),
+      );
+    }
+    const waiter = createAcpPromptAcceptanceWaiter();
+    // The caller may throw before it ever awaits this promise (for example when the backend is
+    // disposed or the session is invalid). Mark it handled up front so rejecting it from the
+    // catch or from a background abort can never surface as an unhandled rejection that kills
+    // the sidecar; awaiting the original promise still observes the rejection.
+    void waiter.promise.catch(() => {});
+    this.nextPromptAcceptanceWaiter = waiter;
+    try {
+      const evidence = await this.sendPromptWithEvidence(sessionId, prompt);
+      if (evidence.kind === 'terminal_handoff') {
+        this.settleActivePromptAcceptance({ accepted: true, runId: null, basis: 'provider_ack' });
+        return { accepted: true, runId: null, basis: 'provider_ack' };
+      }
+      return await waiter.promise;
+    } catch (error) {
+      if (!waiter.settled) waiter.reject(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    } finally {
+      if (this.nextPromptAcceptanceWaiter === waiter) this.nextPromptAcceptanceWaiter = null;
+      if (this.activePromptAcceptanceWaiter === waiter) this.activePromptAcceptanceWaiter = null;
+    }
+  }
+
   async sendPromptPayload(sessionId: SessionId, payload: AgentPromptPayload): Promise<void> {
     await this.sendPromptPayloadWithEvidence(sessionId, payload);
   }
@@ -4046,6 +4149,20 @@ export class AcpBackend implements AgentBackend {
       );
     }
 
+    const acceptanceWaiter = this.nextPromptAcceptanceWaiter;
+    this.nextPromptAcceptanceWaiter = null;
+    this.activePromptAcceptanceWaiter = acceptanceWaiter;
+    const acceptPrompt = (value: AgentPromptAcceptance): void => {
+      if (this.activePromptAcceptanceWaiter === acceptanceWaiter) {
+        this.settleActivePromptAcceptance(value);
+      }
+    };
+    const rejectPrompt = (error: unknown): void => {
+      if (this.activePromptAcceptanceWaiter === acceptanceWaiter) {
+        this.rejectActivePromptAcceptance(error);
+      }
+    };
+
     // Check if prompt contains change_title instruction (via optional callback)
     const promptHasChangeTitle = this.options.hasChangeTitleInstruction?.(prompt) ?? false;
 
@@ -4071,7 +4188,7 @@ export class AcpBackend implements AgentBackend {
         return 'ignored_after_closed_turn';
       }
       logger.debug('[AcpBackend] Error sending prompt:', error);
-
+      rejectPrompt(error);
       this.failPendingResponseWait(error instanceof Error ? error : new Error(String(error)));
 
       // Extract error details for better error handling
@@ -4175,7 +4292,10 @@ export class AcpBackend implements AgentBackend {
       const promptTransportWriteSentinel = Symbol('acp-prompt-transport-write');
       const promptLivenessTimeoutSentinel = Symbol('acp-prompt-liveness-timeout');
       const firstSessionUpdateSincePrompt = new Promise<typeof firstUpdateSentinel>((resolve) => {
-        this.firstSessionUpdateSincePromptResolver = () => resolve(firstUpdateSentinel);
+        this.firstSessionUpdateSincePromptResolver = () => {
+          resolve(firstUpdateSentinel);
+          acceptPrompt({ accepted: true, runId: null, basis: 'provider_progress' });
+        };
       });
       const promptTransportWriteReceipt = this.createAcpPromptTransportWriteReceipt(this.acpSessionId);
       const promptTransportWrite = promptTransportWriteReceipt.written.then(
@@ -4212,6 +4332,11 @@ export class AcpBackend implements AgentBackend {
       // conforming ACP agent may emit updates and notifications before its prompt RPC resolves.
       this.dispatchedPromptTurnGeneration = turnGeneration;
       const promptPromise = this.connection.peer.prompt(promptRequest).then(async (response) => {
+        acceptPrompt({
+          accepted: true,
+          runId: readAcpPromptResponseRunId(response),
+          basis: 'provider_ack',
+        });
         await this.catchUpProviderTurns();
         return response;
       });
@@ -4371,6 +4496,7 @@ export class AcpBackend implements AgentBackend {
       };
 
     } catch (error) {
+      rejectPrompt(error);
       if (!promptErrorHandled) handlePromptError(error);
       throw toAcpPromptSubmissionPhaseError('effect_may_have_occurred', error);
     }
@@ -5033,33 +5159,34 @@ export class AcpBackend implements AgentBackend {
       this.stderrAppender = null;
     }
 
-    // Try graceful shutdown first
-    if (!preserveProviderSession && this.connection && this.acpSessionId) {
-      try {
-        // Send cancel to stop any ongoing work
-        await withGracefulTeardownBound(this.connection.peer.cancel({ sessionId: this.acpSessionId }));
-      } catch (error) {
+    // Try graceful shutdown first. Both requests share one bounded window so a provider that
+    // never answers cannot hold app quit past the sidecar teardown budget.
+    const connection = this.connection;
+    if (!preserveProviderSession && connection && this.acpSessionId) {
+      const sessionId = this.acpSessionId;
+      // A provider may already have exited and aborted its connection; peer teardown methods can
+      // throw synchronously in that state. Convert both calls into rejection-caught promises so
+      // disposal still closes and reaps the local process instead of failing the whole quit.
+      const cancel = Promise.resolve().then(() => connection.peer.cancel({ sessionId })).catch((error) => {
         logger.debug('[AcpBackend] Error during graceful shutdown:', error);
-      }
+      });
       // Killing the local process only releases local resources. An agent that advertises
       // `session/close` owns session resources beyond this process (a remote/cloud session, a
       // shared worker), so release them explicitly before the transport goes away.
-      if (this.negotiatedSessionCapabilities.close) {
-        try {
-          await withGracefulTeardownBound(this.connection.peer.closeSession({ sessionId: this.acpSessionId }));
-        } catch (error) {
+      const close = this.negotiatedSessionCapabilities.close
+        ? Promise.resolve().then(() => connection.peer.closeSession({ sessionId })).catch((error) => {
           logger.debug('[AcpBackend] Error closing ACP session during shutdown:', error);
-        }
-      }
+        })
+        : Promise.resolve();
+      await withGracefulTeardownBound(Promise.all([cancel, close]), 750);
     }
 
-    const connection = this.connection;
     connection?.close();
 
     // Kill the whole process tree (some ACP CLIs spawn child processes).
     if (this.process) {
       try {
-        await killProcessTree(this.process, { graceMs: 1000 });
+        await killProcessTree(this.process, { graceMs: 500 });
       } catch (error) {
         logger.debug('[AcpBackend] Failed to kill process tree (non-fatal):', error);
       } finally {

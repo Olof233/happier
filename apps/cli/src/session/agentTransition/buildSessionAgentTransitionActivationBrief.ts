@@ -4,6 +4,7 @@ import {
   HappierReplayWritableMaxSeedCharsSchema,
   readDisplayableSessionWorkStateV1,
   type SessionHandoffContextV1,
+  type SessionWorkStateV1,
   type WorkspaceHandoffFactsV1,
 } from '@happier-dev/protocol';
 import {
@@ -160,6 +161,13 @@ export async function buildSessionAgentTransitionActivationBrief(params: Readonl
    * the Agent pair, never what the target already held.
    */
   returningAgentLastSeenSeq?: number | null;
+  /**
+   * A work-state snapshot recorded for this boundary. When omitted, the
+   * departing Agent's live view (if any) is read as before. Used by the preview
+   * rebuild to carry the structured snapshot actually sent without reading the
+   * incumbent Agent's later live work state.
+   */
+  departingWorkState?: SessionWorkStateV1 | null;
   /** Optional structured handoff context. When absent the replay is unchanged. */
   handoffContext?: SessionHandoffContextV1 | null;
   /** Optional workspace facts captured for this handoff boundary. */
@@ -241,9 +249,11 @@ export async function buildSessionAgentTransitionActivationBrief(params: Readonl
     // snapshot, not a raw object forwarded into another Agent's prompt. With no such view there is
     // nothing to carry: the same key now holds whatever the CURRENT Agent published, which never
     // crossed this boundary.
-    workState: departingAgentCurrentView === null
-      ? null
-      : readDisplayableSessionWorkStateV1(departingAgentCurrentView.sessionWorkStateV1),
+    workState: params.departingWorkState !== undefined
+      ? params.departingWorkState
+      : departingAgentCurrentView === null
+        ? null
+        : readDisplayableSessionWorkStateV1(departingAgentCurrentView.sessionWorkStateV1),
     handoffContext: params.handoffContext ?? null,
     workspaceFacts: params.workspaceFacts ?? null,
     retrieval,

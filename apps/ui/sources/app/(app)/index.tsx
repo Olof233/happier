@@ -42,6 +42,8 @@ import {
 } from "@/components/account/auth/useRemoteAuthEntryOptions";
 import { DesktopLocalSetupPanel } from "@/setup/DesktopLocalSetupPanel";
 import { Text } from '@/components/ui/text/Text';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
+import { DesktopLocalWorkspaceHome } from '@/desktop/local/DesktopLocalWorkspaceHome';
 
 const DEFAULT_WELCOME_SERVER_CHECK_TIMEOUT_MS = 6_000;
 const DEFAULT_WELCOME_SERVER_CHECK_RETRY_DELAY_MS = 1_000;
@@ -64,6 +66,9 @@ function readWelcomeServerCheckRetryDelayMs(): number {
 
 export default function Home() {
     const auth = useAuth();
+    if (isDesktopLocalMode()) {
+        return <DesktopLocalWorkspaceHome />;
+    }
     if (!auth.isAuthenticated) {
         return <NotAuthenticated />;
     }

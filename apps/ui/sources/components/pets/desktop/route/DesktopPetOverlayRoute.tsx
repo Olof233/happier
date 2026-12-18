@@ -30,6 +30,7 @@ import {
 import { PetCompanionSurface } from '@/components/pets/render/PetCompanionSurface';
 import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
+import type { SelectedPetPackageSource } from '@/components/pets/source/resolveSelectedPetPackage';
 import { useRuntimeActive } from '@/hooks/runtime/useRuntimeActive';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLocalSettings } from '@/sync/domains/state/storage';
@@ -44,7 +45,6 @@ import {
     listenDesktopPetOverlayNativeMouse,
     listenDesktopPetOverlayWindowState,
     releaseDesktopPetOverlayDragVelocity,
-    showMainWindowFromDesktopPetOverlay,
     startDesktopPetOverlayDragSession,
     syncDesktopPetOverlayElementMetrics,
 } from '../bridge/desktopPetOverlayBridge';
@@ -54,11 +54,15 @@ import {
     DESKTOP_PET_OVERLAY_EXPANDED_MASCOT_BOTTOM_INSET_PX,
     DESKTOP_PET_OVERLAY_EXPANDED_MASCOT_RIGHT_INSET_PX,
     DESKTOP_PET_OVERLAY_TRAY_GAP_PX,
-    resolveDesktopPetOverlayGeometry,
+    resolveDesktopPetOverlayGeometryFromWidthPx,
 } from '../desktopPetOverlayGeometry';
+import {
+    normalizePetCompanionWidthPx,
+    resolvePetCompanionWidthPxPreference,
+} from '@/sync/domains/pets/companionSizeScale';
 
 const CONTEXT_ACTION_SIZE_PX = 30;
-const PET_TRAY_SESSION_ID_ATTRIBUTE = 'data-pet-tray-session-id';
+const PET_TRAY_ITEM_KEY_ATTRIBUTE = 'data-pet-tray-item-key';
 
 export type DesktopPetOverlayRouteProps = Readonly<{
     activityModel?: PetCompanionActivityModel | null;
@@ -159,13 +163,13 @@ function normalizeNativeLayoutState(layout: unknown): DesktopPetOverlayNativeLay
     };
 }
 
-function resolveNativeHoveredTraySessionId(point: Readonly<{ x: number; y: number }>): string | null {
+function resolveNativeHoveredTrayItemKey(point: Readonly<{ x: number; y: number }>): string | null {
     const documentRef = globalThis.document;
     if (!documentRef || typeof documentRef.elementFromPoint !== 'function') return null;
     const element = documentRef.elementFromPoint(point.x, point.y);
-    const trayItem = element?.closest?.(`[${PET_TRAY_SESSION_ID_ATTRIBUTE}]`);
-    const sessionId = trayItem?.getAttribute?.(PET_TRAY_SESSION_ID_ATTRIBUTE)?.trim();
-    return sessionId || null;
+    const trayItem = element?.closest?.(`[${PET_TRAY_ITEM_KEY_ATTRIBUTE}]`);
+    const itemKey = trayItem?.getAttribute?.(PET_TRAY_ITEM_KEY_ATTRIBUTE)?.trim();
+    return itemKey || null;
 }
 
 export function DesktopPetOverlayRoute(props: DesktopPetOverlayRouteProps = {}): React.ReactElement {
@@ -179,7 +183,39 @@ export function DesktopPetOverlayRoute(props: DesktopPetOverlayRouteProps = {}):
 type DesktopPetOverlayRouteContentProps = DesktopPetOverlayRouteProps & Readonly<{
     activity: PetCompanionActivityModel;
     onDismissTrayItem: (item: PetCompanionTrayItem) => void;
+    selectedPetSourceOverride?: SelectedPetPackageSource | null;
+    desktopPetWidthPxOverride?: number;
 }>;
+
+function normalizeDesktopPetOverlaySelectedPet(raw: unknown): SelectedPetPackageSource | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const record = raw as Record<string, unknown>;
+    if (record.kind === 'builtIn') {
+        return typeof record.petId === 'string' && record.petId.trim().length > 0
+            ? { kind: 'builtIn', petId: record.petId }
+            : null;
+    }
+    if (
+        record.kind !== 'detectedCodexHome'
+        && record.kind !== 'happierManagedLocal'
+        && record.kind !== 'localDirectory'
+    ) {
+        return null;
+    }
+    if (typeof record.sourceKey !== 'string' || record.sourceKey.trim().length === 0) return null;
+    const mediaType = record.mediaType === 'image/png' || record.mediaType === 'image/webp'
+        ? record.mediaType
+        : undefined;
+    return {
+        kind: record.kind,
+        sourceKey: record.sourceKey,
+        ...(typeof record.petId === 'string' ? { petId: record.petId } : {}),
+        ...(typeof record.displayName === 'string' ? { displayName: record.displayName } : {}),
+        ...(mediaType ? { mediaType } : {}),
+        ...(typeof record.digest === 'string' ? { digest: record.digest } : {}),
+        ...(record.desktopLocal === true ? { desktopLocal: true as const } : {}),
+    };
+}
 
 function readActivityFromWindowStatePayload(payload: unknown): PetCompanionActivityModel | null {
     if (!payload || typeof payload !== 'object') return null;
@@ -190,16 +226,32 @@ function readActivityFromWindowStatePayload(payload: unknown): PetCompanionActiv
 function useNativeDesktopPetOverlayWindowState(): Readonly<{
     activity: PetCompanionActivityModel | null;
     layout: DesktopPetOverlayNativeLayoutState | null;
+    desktopLocalPet: SelectedPetPackageSource | null | undefined;
+    desktopPetWidthPx: number | null;
 }> {
     const [activity, setActivity] = React.useState<PetCompanionActivityModel | null>(null);
     const [layout, setLayout] = React.useState<DesktopPetOverlayNativeLayoutState | null>(null);
+    const [desktopLocalPet, setDesktopLocalPet] = React.useState<SelectedPetPackageSource | null | undefined>(undefined);
+    const [desktopPetWidthPx, setDesktopPetWidthPx] = React.useState<number | null>(null);
 
     React.useEffect(() => {
         let active = true;
         let unsubscribe: (() => void) | null = null;
         const applyPayload = (payload: unknown) => {
             if (!active) return;
-            setLayout(normalizeNativeLayoutState((payload as { layout?: unknown } | null)?.layout));
+            const record = payload && typeof payload === 'object'
+                ? payload as Record<string, unknown>
+                : null;
+            setLayout(normalizeNativeLayoutState(record?.layout));
+            if (record && Object.hasOwn(record, 'desktopLocalPet')) {
+                setDesktopLocalPet(normalizeDesktopPetOverlaySelectedPet(record.desktopLocalPet));
+            }
+            if (record && Object.hasOwn(record, 'desktopPetWidthPx')) {
+                const widthPx = record.desktopPetWidthPx;
+                setDesktopPetWidthPx(typeof widthPx === 'number' && Number.isFinite(widthPx)
+                    ? normalizePetCompanionWidthPx(widthPx)
+                    : null);
+            }
             const nextActivity = readActivityFromWindowStatePayload(payload);
             if (nextActivity) {
                 setActivity(nextActivity);
@@ -225,16 +277,17 @@ function useNativeDesktopPetOverlayWindowState(): Readonly<{
         };
     }, []);
 
-    return { activity, layout };
+    return { activity, layout, desktopLocalPet, desktopPetWidthPx };
 }
 
 function DesktopPetOverlayRouteWithNativeActivity(props: DesktopPetOverlayRouteProps): React.ReactElement {
     const localSettings = useLocalSettings();
     const native = useNativeDesktopPetOverlayWindowState();
     const { dismissTrayItem } = usePetCompanionTrayDismissals();
+    const effectiveWidthPx = native.desktopPetWidthPx ?? resolvePetCompanionWidthPxPreference(localSettings);
     const geometry = React.useMemo(
-        () => resolveDesktopPetOverlayGeometry(localSettings.petsCompanionSizeScale),
-        [localSettings.petsCompanionSizeScale],
+        () => resolveDesktopPetOverlayGeometryFromWidthPx(effectiveWidthPx),
+        [effectiveWidthPx],
     );
     const activity = props.activityModel ?? native.activity;
     if (!activity) {
@@ -255,6 +308,8 @@ function DesktopPetOverlayRouteWithNativeActivity(props: DesktopPetOverlayRouteP
             nativeLayoutState={props.nativeLayoutState ?? native.layout}
             activity={activity}
             onDismissTrayItem={dismissTrayItem}
+            selectedPetSourceOverride={native.desktopLocalPet}
+            desktopPetWidthPxOverride={native.desktopPetWidthPx ?? undefined}
         />
     );
 }
@@ -301,22 +356,36 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
             unsubscribe?.();
         };
     }, [props.nativeLayoutState]);
-    const selectedPetPackage = useSelectedPetPackage();
+    const localSelectedPetPackage = useSelectedPetPackage();
+    const selectedPetPackage = props.selectedPetSourceOverride !== undefined
+        ? {
+            enabled: props.selectedPetSourceOverride !== null,
+            source: props.selectedPetSourceOverride,
+            fallback: null,
+        }
+        : localSelectedPetPackage;
     const localSettings = useLocalSettings();
+    const effectiveWidthPx = props.desktopPetWidthPxOverride !== undefined
+        ? normalizePetCompanionWidthPx(props.desktopPetWidthPxOverride)
+        : resolvePetCompanionWidthPxPreference(localSettings);
     const activity = props.activity;
     const reducedMotion = useReducedMotionPreference();
     const runtimeActive = useRuntimeActive();
     const [trayOpen, setTrayOpen] = React.useState(false);
+    const [trayExpanded, setTrayExpanded] = React.useState(false);
     const [contextMenuTrigger, setContextMenuTrigger] = React.useState(0);
-    const [nativeHoveredSessionId, setNativeHoveredSessionId] = React.useState<string | null>(null);
+    const [mascotHovered, setMascotHovered] = React.useState(false);
+    const [nativeHoveredItemKey, setNativeHoveredItemKey] = React.useState<string | null>(null);
     const trayItemCount = activity.trayItems.length;
     const actions = useDesktopPetOverlayActions();
     const petVisible = selectedPetPackage.enabled && selectedPetPackage.source !== null;
-    const spritesheetSource = usePetSpritesheetSourceResult(
+    const hasTrayItems = petVisible && trayItemCount > 0;
+    const spritesheet = usePetSpritesheetSourceResult(
         selectedPetPackage.source,
         DEFAULT_BUILT_IN_PET_ID,
         { fallbackWhileLoading: false },
-    ).source;
+    );
+    const spritesheetSource = spritesheet.source;
     // Rust validates drag commands against an active pointer, so preserve IPC order across async Tauri invokes.
     const dragCommandQueueRef = React.useRef<Promise<void>>(Promise.resolve());
     const enqueueDragCommand = React.useCallback((command: () => Promise<void>) => {
@@ -326,8 +395,8 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         dragCommandQueueRef.current = queuedCommand.catch(() => undefined);
     }, []);
     const geometry = React.useMemo(
-        () => resolveDesktopPetOverlayGeometry(localSettings.petsCompanionSizeScale),
-        [localSettings.petsCompanionSizeScale],
+        () => resolveDesktopPetOverlayGeometryFromWidthPx(effectiveWidthPx),
+        [effectiveWidthPx],
     );
     const handleDragStart = React.useCallback((start: PetPointerDragStart) => {
         enqueueDragCommand(() => startDesktopPetOverlayDragSession({
@@ -363,8 +432,14 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         }));
     }, [enqueueDragCommand]);
     const handleActivate = React.useCallback(() => {
-        void showMainWindowFromDesktopPetOverlay({ reason: 'mascot-click' });
-    }, []);
+        if (!hasTrayItems) return;
+        if (trayOpen && trayExpanded) {
+            setTrayExpanded(false);
+            return;
+        }
+        setTrayOpen(true);
+        setTrayExpanded(trayItemCount > 1);
+    }, [hasTrayItems, trayExpanded, trayItemCount, trayOpen]);
     const handleMascotContextMenu = React.useCallback((event?: {
         preventDefault?: () => void;
         stopPropagation?: () => void;
@@ -373,6 +448,9 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         event?.stopPropagation?.();
         setContextMenuTrigger((current) => current + 1);
     }, []);
+    React.useEffect(() => {
+        if (!petVisible) setMascotHovered(false);
+    }, [petVisible]);
     const drag = usePetPointerDragSession({
         coordinateSpace: 'screen',
         onDragStart: handleDragStart,
@@ -381,12 +459,12 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         onDragRelease: handleDragRelease,
         onActivate: handleActivate,
     });
-    const hasTrayItems = petVisible && trayItemCount > 0;
     React.useEffect(() => {
         setTrayOpen((current) => {
             if (trayItemCount === 0) return false;
             return current || trayItemCount > 0;
         });
+        if (trayItemCount <= 1) setTrayExpanded(false);
     }, [trayItemCount]);
     React.useEffect(() => {
         if (!hasTrayItems || !trayOpen) return undefined;
@@ -405,17 +483,22 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
             if (event.key !== 'Escape') return;
             event.preventDefault?.();
             event.stopPropagation?.();
+            if (trayItemCount > 1) {
+                setTrayExpanded(false);
+                return;
+            }
             setTrayOpen(false);
+            setTrayExpanded(false);
         };
         target.addEventListener('keydown', handleKeyDown);
         return () => {
             target.removeEventListener?.('keydown', handleKeyDown);
         };
-    }, [hasTrayItems, trayOpen]);
+    }, [hasTrayItems, trayExpanded, trayItemCount, trayOpen]);
 
     React.useEffect(() => {
         if (!hasTrayItems) {
-            setNativeHoveredSessionId(null);
+            setNativeHoveredItemKey(null);
             return undefined;
         }
         let active = true;
@@ -423,10 +506,10 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         void listenDesktopPetOverlayNativeMouse((payload) => {
             if (!active) return;
             if (!payload.inside) {
-                setNativeHoveredSessionId(null);
+                setNativeHoveredItemKey(null);
                 return;
             }
-            setNativeHoveredSessionId(resolveNativeHoveredTraySessionId(payload));
+            setNativeHoveredItemKey(resolveNativeHoveredTrayItemKey(payload));
         }).then((nextUnsubscribe) => {
             if (!active) {
                 nextUnsubscribe();
@@ -525,7 +608,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         >
             {petVisible ? (
                 <PetCompanionSurface
-                    state={drag.dragState ?? activity.state}
+                    state={drag.dragState ?? (mascotHovered ? 'jumping' : activity.state)}
                     reducedMotion={reducedMotion}
                     active={runtimeActive}
                     animationSpeeds={localSettings.petsAnimationSpeeds}
@@ -533,11 +616,14 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                     hitboxTestID="desktop-pet-overlay-hitbox"
                     spriteTestID="desktop-pet-overlay-sprite"
                     spritesheetSource={spritesheetSource}
+                    atlasHeight={spritesheet.atlasHeight}
                     scale={geometry.scale}
                     dragTargetRef={drag.dragTargetRef}
                     pointerHandlers={drag.pointerHandlers}
                     accessibilityLabel={t('settingsPets.desktopOverlayTitle')}
                     onActivate={handleActivate}
+                    onHoverIn={() => setMascotHovered(true)}
+                    onHoverOut={() => setMascotHovered(false)}
                     onContextMenu={handleMascotContextMenu}
                     shouldSuppressPress={drag.shouldSuppressPress}
                 />
@@ -546,11 +632,13 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                 <DesktopPetOverlayTray
                     items={activity.trayItems}
                     open={trayOpen}
+                    expanded={trayExpanded}
+                    onExpandedChange={setTrayExpanded}
                     onOpenItem={actions.openTrayItem}
                     onDismissItem={props.onDismissTrayItem}
                     onQuickReply={actions.quickReply}
                     onInteractionLayoutChange={invalidateNativeLayoutState}
-                    externalActiveSessionId={nativeHoveredSessionId}
+                    externalActiveItemKey={nativeHoveredItemKey}
                     capsuleOpacity={localSettings.desktopPetOverlayCapsuleOpacity}
                     style={trayStyle}
                 />
@@ -559,9 +647,14 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                 <DesktopPetOverlayContextActions
                     trayCount={trayItemCount}
                     trayOpen={trayOpen}
-                    onTrayOpenChange={setTrayOpen}
-                    onTuck={actions.tuck}
+                    onTrayOpenChange={(open) => {
+                        setTrayOpen(open);
+                        if (!open) setTrayExpanded(false);
+                    }}
+                    onOpenSources={actions.openSources}
+                    onHide={actions.hide}
                     onManage={actions.managePets}
+                    onQuit={actions.quit}
                     openTrigger={contextMenuTrigger}
                     hideTrigger={!hasTrayItems}
                     style={contextActionsStyle}

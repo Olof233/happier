@@ -5,6 +5,7 @@ import {
     BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID,
     DEFAULT_NOTIFICATION_CHANNEL_TOPICS_V1,
     DEFAULT_NOTIFICATIONS_SETTINGS_V1,
+    EXTERNAL_SOURCES_RPC_METHODS,
     type NotificationChannelV1,
     type NotificationChannelTopicsV1,
     type NotificationsSettingsV1,
@@ -26,6 +27,7 @@ const isTauriDesktopState = vi.hoisted(() => ({ value: false }));
 const tauriIsPermissionGrantedMock = vi.hoisted(() => vi.fn(async () => true));
 const tauriRequestPermissionMock = vi.hoisted(() => vi.fn(async () => 'granted'));
 const useFeatureEnabledSpy = vi.hoisted(() => vi.fn((_featureId: string) => true));
+const externalSourcesRpcMock = vi.hoisted(() => vi.fn());
 
 function createNotificationTopics(overrides: Partial<NotificationChannelTopicsV1> = {}): NotificationChannelTopicsV1 {
     return {
@@ -68,6 +70,7 @@ const localSettingsState = {
     activityBadgeShowFriendRequestsInboxCount: true,
     activityBadgeShowDesktopNonNumericDot: true,
     localNotificationsEnabled: true,
+    desktopLocalNotificationsEnabled: false,
     localNotificationsShowReady: true,
     localNotificationsShowReadyMessageText: true,
     localNotificationsShowPendingPermissionRequests: true,
@@ -157,6 +160,10 @@ vi.mock('@/utils/platform/tauri', () => ({
     isTauriDesktop: () => isTauriDesktopState.value,
 }));
 
+vi.mock('@/components/pets/external/externalSourcesRpc', () => ({
+    callExternalSourcesRpc: externalSourcesRpcMock,
+}));
+
 vi.mock('@/activity/notifications/channels/tauriNotificationPlugin', () => ({
     isPermissionGranted: tauriIsPermissionGrantedMock,
     requestPermission: tauriRequestPermissionMock,
@@ -196,7 +203,24 @@ describe('NotificationsSettingsView', () => {
         tauriRequestPermissionMock.mockResolvedValue('granted');
         useFeatureEnabledSpy.mockReset();
         useFeatureEnabledSpy.mockReturnValue(true);
+        externalSourcesRpcMock.mockReset();
+        externalSourcesRpcMock.mockImplementation(async (method: string) => {
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.GET_SNAPSHOT) {
+                return {
+                    ok: true,
+                    v: 1,
+                    generatedAtMs: 1,
+                    sources: [],
+                    sessions: [],
+                    notifications: { enabled: false, attention: false, terminal: true, showTitles: true },
+                    configurationIssues: [],
+                };
+            }
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.SAVE_NOTIFICATIONS) return { ok: true };
+            return { ok: false, errorCode: 'invalid_request', error: 'unexpected' };
+        });
         isTauriDesktopState.value = false;
+        localSettingsState.desktopLocalNotificationsEnabled = false;
 
         settingsState.notificationsSettingsV1 = createNotificationsSettings();
         settingsState.notificationChannelsV1 = [
@@ -336,6 +360,19 @@ describe('NotificationsSettingsView', () => {
         expect(screen.findRow('settings-notifications-desktop-permission')).toBeTruthy();
     });
 
+    it('shows only local and desktop notification controls in desktop local mode', async () => {
+        isTauriDesktopState.value = true;
+        const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
+        const screen = await renderSettingsView(<NotificationsSettingsView />);
+        await act(async () => {});
+
+        expect(screen.findRow('settings-notifications-local-enabled')).toBeTruthy();
+        expect(screen.findRow('settings-notifications-desktop-permission')).toBeTruthy();
+        expect(screen.findRow('settings-notifications-push-enabled')).toBeNull();
+        expect(screen.findRow('settings-notifications-add-webhook')).toBeNull();
+        expect(screen.findRow('settings-notifications-connected-service-account-switch')).toBeNull();
+    });
+
     it('requests Tauri notification permission from the desktop diagnostics row', async () => {
         isTauriDesktopState.value = true;
         tauriIsPermissionGrantedMock.mockResolvedValue(false);
@@ -372,6 +409,155 @@ describe('NotificationsSettingsView', () => {
         } finally {
             vi.unstubAllGlobals();
         }
+    });
+
+    it('binds the local desktop notification master switch to its own default-off setting', async () => {
+        isTauriDesktopState.value = true;
+        const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
+        const screen = await renderSettingsView(<NotificationsSettingsView />);
+        await act(async () => {});
+        const enabledItem = requireRow(screen, 'settings-notifications-local-enabled');
+        expect(enabledItem.props.rightElement.props.value).toBe(false);
+
+        await act(async () => {
+            enabledItem.props.rightElement.props.onValueChange(true);
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(applyLocalSettingsMock).toHaveBeenLastCalledWith({ desktopLocalNotificationsEnabled: true });
+        expect(externalSourcesRpcMock).toHaveBeenCalledWith(
+            EXTERNAL_SOURCES_RPC_METHODS.GET_SNAPSHOT,
+            {},
+            expect.objectContaining({ machineId: 'desktop-local', serverId: 'desktop-local' }),
+        );
+        expect(externalSourcesRpcMock).toHaveBeenCalledWith(
+            EXTERNAL_SOURCES_RPC_METHODS.SAVE_NOTIFICATIONS,
+            { notifications: { enabled: true, attention: false, terminal: true, showTitles: true } },
+            expect.objectContaining({ machineId: 'desktop-local', serverId: 'desktop-local' }),
+        );
+    });
+
+    it('disables both desktop-local notification stores from the unified master switch', async () => {
+        isTauriDesktopState.value = true;
+        localSettingsState.desktopLocalNotificationsEnabled = true;
+        externalSourcesRpcMock.mockImplementation(async (method: string) => {
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.GET_SNAPSHOT) {
+                return {
+                    ok: true,
+                    v: 1,
+                    generatedAtMs: 1,
+                    sources: [],
+                    sessions: [],
+                    notifications: { enabled: true, attention: true, terminal: true, showTitles: false },
+                    configurationIssues: [],
+                };
+            }
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.SAVE_NOTIFICATIONS) return { ok: true };
+            return { ok: false, errorCode: 'invalid_request', error: 'unexpected' };
+        });
+        const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
+        const screen = await renderSettingsView(<NotificationsSettingsView />);
+        await act(async () => {});
+        const enabledItem = requireRow(screen, 'settings-notifications-local-enabled');
+        await act(async () => {
+            enabledItem.props.rightElement.props.onValueChange(false);
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(applyLocalSettingsMock).toHaveBeenLastCalledWith({ desktopLocalNotificationsEnabled: false });
+        expect(externalSourcesRpcMock).toHaveBeenCalledWith(
+            EXTERNAL_SOURCES_RPC_METHODS.SAVE_NOTIFICATIONS,
+            { notifications: { enabled: false, attention: true, terminal: true, showTitles: false } },
+            expect.objectContaining({ machineId: 'desktop-local', serverId: 'desktop-local' }),
+        );
+    });
+
+    it('keeps the unified local desktop reminder switch off and visible as an error when the source store rejects the write', async () => {
+        isTauriDesktopState.value = true;
+        externalSourcesRpcMock.mockImplementation(async (method: string) => {
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.GET_SNAPSHOT) {
+                return {
+                    ok: true,
+                    v: 1,
+                    generatedAtMs: 1,
+                    sources: [],
+                    sessions: [],
+                    notifications: { enabled: false, attention: true, terminal: true, showTitles: false },
+                    configurationIssues: [],
+                };
+            }
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.SAVE_NOTIFICATIONS) {
+                return { ok: false, errorCode: 'internal_error', error: 'not saved' };
+            }
+            return { ok: false, errorCode: 'invalid_request', error: 'unexpected' };
+        });
+        const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
+        const screen = await renderSettingsView(<NotificationsSettingsView />);
+        await act(async () => {});
+        const enabledItem = requireRow(screen, 'settings-notifications-local-enabled');
+        await act(async () => {
+            enabledItem.props.rightElement.props.onValueChange(true);
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(applyLocalSettingsMock).not.toHaveBeenCalledWith({ desktopLocalNotificationsEnabled: true });
+        expect(screen.findRow('settings-notifications-local-save-error')).toBeTruthy();
+        expect(tauriRequestPermissionMock).not.toHaveBeenCalled();
+    });
+
+    it('serializes rapid ON/OFF toggles so an older write cannot turn reminders back on', async () => {
+        isTauriDesktopState.value = true;
+        const saveResolvers: Array<(value: unknown) => void> = [];
+        externalSourcesRpcMock.mockImplementation(async (method: string) => {
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.GET_SNAPSHOT) {
+                return {
+                    ok: true,
+                    v: 1,
+                    generatedAtMs: 1,
+                    sources: [],
+                    sessions: [],
+                    notifications: { enabled: false, attention: true, terminal: true, showTitles: false },
+                    configurationIssues: [],
+                };
+            }
+            if (method === EXTERNAL_SOURCES_RPC_METHODS.SAVE_NOTIFICATIONS) {
+                return await new Promise((resolve) => saveResolvers.push(resolve));
+            }
+            return { ok: false, errorCode: 'invalid_request', error: 'unexpected' };
+        });
+        const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
+        const screen = await renderSettingsView(<NotificationsSettingsView />);
+        await act(async () => {});
+        const enabledItem = requireRow(screen, 'settings-notifications-local-enabled');
+        await act(async () => {
+            enabledItem.props.rightElement.props.onValueChange(true);
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(saveResolvers).toHaveLength(1);
+        await act(async () => {
+            requireRow(screen, 'settings-notifications-local-enabled').props.rightElement.props.onValueChange(false);
+        });
+        expect(applyLocalSettingsMock).toHaveBeenLastCalledWith({ desktopLocalNotificationsEnabled: false });
+        await act(async () => {
+            saveResolvers[0]({ ok: true });
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(applyLocalSettingsMock).not.toHaveBeenCalledWith({ desktopLocalNotificationsEnabled: true });
+        expect(saveResolvers).toHaveLength(2);
+        await act(async () => {
+            saveResolvers[1]({ ok: true });
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(applyLocalSettingsMock).not.toHaveBeenCalledWith({ desktopLocalNotificationsEnabled: true });
     });
 
     it('leaves desktop app notification permission to the desktop diagnostics row', async () => {

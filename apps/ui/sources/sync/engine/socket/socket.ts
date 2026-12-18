@@ -287,7 +287,10 @@ async function hydrateCacheOnlySessionMetadataProjection(
         return;
     }
     const patch: Partial<Omit<SessionListRenderableSession, 'id'>> = {
-        metadata: buildSessionListRenderableMetadata(metadata),
+        metadata: buildSessionListRenderableMetadata(metadata, {
+            latestTurnId: current.latestTurnId ?? null,
+            providerTurnId: current.metadata?.providerTurnId ?? null,
+        }),
         metadataVersion: metadataPayload.version,
     };
     patch.hasUnreadMessages = deriveSessionListRenderableHasUnreadMessagesFromPatch({

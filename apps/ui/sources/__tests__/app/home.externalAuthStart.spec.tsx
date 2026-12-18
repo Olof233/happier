@@ -126,6 +126,10 @@ vi.mock('@/components/navigation/shell/MainView', () => ({
     MainView: () => null,
 }));
 
+vi.mock('@/desktop/local/DesktopLocalWorkspaceHome', () => ({
+    DesktopLocalWorkspaceHome: () => React.createElement('DesktopLocalWorkspaceHome', { testID: 'desktop-local-workspace-home' }),
+}));
+
 const modalMock = createModalModuleMock({
     spies: {
         alert: vi.fn(),
@@ -197,16 +201,19 @@ afterEach(() => {
 });
 
 describe('Home external auth start', () => {
-    it('lands first-launch Tauri desktop users on the welcome screen without forcing a relay picker (R1)', async () => {
+    it('lands first-launch Tauri desktop users directly on the local workspace without welcome or auth probes', async () => {
         tauriDesktopState.value = true;
 
         const Home = await loadHome();
         mockGithubAuthFeatures('provision', 'keyed');
         getPendingSetupIntentMock.mockReturnValue(null);
 
-        await renderScreen(<Home />);
+        const screen = await renderScreen(<Home />);
         await flushHookEffects({ cycles: 1, turns: 2 });
 
+        expect(screen.findByTestId('desktop-local-workspace-home')).not.toBeNull();
+        expect(screen.findByTestId('welcome-signup-provider')).toBeNull();
+        expect(getServerFeaturesSnapshotMock).not.toHaveBeenCalled();
         expect(setPendingSetupIntentMock).not.toHaveBeenCalled();
         expect(expoRouterMock.spies.replace).not.toHaveBeenCalledWith('/setup');
     });
@@ -236,9 +243,7 @@ describe('Home external auth start', () => {
         expect(expoRouterMock.spies.replace).not.toHaveBeenCalledWith('/setup');
     });
 
-    it('opens the setup route from the welcome relay footer on Tauri desktop', async () => {
-        tauriDesktopState.value = true;
-
+    it('opens the setup route from the welcome relay footer on non-desktop web', async () => {
         const Home = await loadHome();
         mockGithubAuthFeatures('provision', 'keyed');
 
@@ -282,7 +287,7 @@ describe('Home external auth start', () => {
         expect(expoRouterMock.spies.push).toHaveBeenCalledWith('/setup?openCustom=1');
     });
 
-    it('uses /setup as the auth returnTo only for a remote-machine continuation', async () => {
+    it('desktop local mode ignores a pending remote-machine auth continuation instead of starting legacy login', async () => {
         tauriDesktopState.value = true;
 
         const Home = await loadHome();
@@ -302,21 +307,14 @@ describe('Home external auth start', () => {
         const screen = await renderScreen(<Home />);
         await flushHookEffects({ cycles: 1, turns: 2 });
 
-        const signupButton = findActionButton(screen, 'welcome-signup-provider');
-        await act(async () => {
-            await (signupButton.props.action ?? signupButton.props.onPress)();
-            await flushHookEffects({ cycles: 1, turns: 2 });
-        });
-
-        expect(tokenStorageMock.setPendingExternalAuth).toHaveBeenCalledWith(
-            expect.objectContaining({
-                provider: 'github',
-                returnTo: '/setup',
-            }),
-        );
+        expect(screen.findByTestId('desktop-local-workspace-home')).not.toBeNull();
+        expect(screen.findByTestId('welcome-signup-provider')).toBeNull();
+        expect(tokenStorageMock.setPendingExternalAuth).not.toHaveBeenCalled();
+        expect(getServerFeaturesSnapshotMock).not.toHaveBeenCalled();
+        expect(expoRouterMock.spies.replace).not.toHaveBeenCalled();
     });
 
-    it('returns a this-computer continuation to the root gate, not to /setup (R9/INV1)', async () => {
+    it('desktop local mode ignores a pending this-computer auth continuation instead of starting legacy login', async () => {
         tauriDesktopState.value = true;
 
         const Home = await loadHome();
@@ -335,18 +333,11 @@ describe('Home external auth start', () => {
         const screen = await renderScreen(<Home />);
         await flushHookEffects({ cycles: 1, turns: 2 });
 
-        const signupButton = findActionButton(screen, 'welcome-signup-provider');
-        await act(async () => {
-            await (signupButton.props.action ?? signupButton.props.onPress)();
-            await flushHookEffects({ cycles: 1, turns: 2 });
-        });
-
-        expect(tokenStorageMock.setPendingExternalAuth).toHaveBeenCalledWith(
-            expect.objectContaining({
-                provider: 'github',
-                returnTo: '/',
-            }),
-        );
+        expect(screen.findByTestId('desktop-local-workspace-home')).not.toBeNull();
+        expect(screen.findByTestId('welcome-signup-provider')).toBeNull();
+        expect(tokenStorageMock.setPendingExternalAuth).not.toHaveBeenCalled();
+        expect(getServerFeaturesSnapshotMock).not.toHaveBeenCalled();
+        expect(expoRouterMock.spies.replace).not.toHaveBeenCalledWith('/setup');
     });
 
     it('starts keyed external provider signup with publicKey', async () => {

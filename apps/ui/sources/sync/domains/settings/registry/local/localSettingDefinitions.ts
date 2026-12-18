@@ -14,13 +14,19 @@ import {
 } from '@/sync/domains/pets/companionCapsuleOpacity';
 import {
     PET_COMPANION_SIZE_SCALE_DEFAULT,
+    PET_COMPANION_WIDTH_DEFAULT_PX,
     normalizePetCompanionSizeScale,
+    normalizePetCompanionWidthPx,
 } from '@/sync/domains/pets/companionSizeScale';
 import {
     DEFAULT_THEME_PROFILES_LOCAL_STATE,
     ThemeProfileSelectionSchema,
     ThemeProfilesLocalStateSchema,
 } from '@/theme/profiles/themeProfilePersistence';
+import {
+    PET_EXTERNAL_SOURCE_PINNED_SESSION_DEFAULT,
+    PetExternalSourcePinnedSessionSchema,
+} from '@/sync/domains/pets/externalSourceSessionPin';
 import { SessionListFocusedFolderV1Schema } from '@/sync/domains/session/folders';
 import { AccountPetDesktopOverlayVisibilityModeSchema } from '../account/accountPetSettingDefinitions';
 import {
@@ -54,6 +60,10 @@ export const PetEnabledOverrideSchema = z.enum(['inherit', 'enabled', 'disabled'
 const PetSelectedOverrideSchema = z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('inherit') }),
     z.object({
+        kind: z.literal('builtIn'),
+        petId: z.string().min(1).max(200),
+    }),
+    z.object({
         kind: z.literal('detectedCodexHome'),
         sourceKey: z.string().min(1),
     }),
@@ -72,6 +82,9 @@ const DesktopPetOverlayOffsetSchema = z.object({
     y: z.number(),
 });
 const PetCompanionSizeScaleSchema = z.number().catch(PET_COMPANION_SIZE_SCALE_DEFAULT);
+const PetCompanionWidthPxSchema = z.number()
+    .transform((value) => normalizePetCompanionWidthPx(value))
+    .catch(PET_COMPANION_WIDTH_DEFAULT_PX);
 const SessionMruOrderSchema = z.array(z.unknown())
     .transform((ids) => ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim()))
     .catch([]);
@@ -349,6 +362,12 @@ export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
         storageScope: 'local',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
     },
+    desktopLocalNotificationsEnabled: {
+        schema: z.boolean(),
+        default: false,
+        description: 'Enable local desktop notifications on this computer (off by default)',
+        storageScope: 'local',
+    },
     localNotificationsShowReady: {
         schema: z.boolean(),
         default: true,
@@ -427,6 +446,12 @@ export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
         description: 'Device-local dismissed pet companion activity bubble keys',
         storageScope: 'local',
     },
+    petsExternalSourcePinnedSession: {
+        schema: PetExternalSourcePinnedSessionSchema,
+        default: PET_EXTERNAL_SOURCE_PINNED_SESSION_DEFAULT,
+        description: 'Device-local external source session identity selected for the pet companion',
+        storageScope: 'local',
+    },
     petsCompanionSizeScale: {
         schema: PetCompanionSizeScaleSchema,
         default: PET_COMPANION_SIZE_SCALE_DEFAULT,
@@ -440,6 +465,12 @@ export const LOCAL_SETTING_DEFINITIONS = defineSettingDefinitions({
             identityScope: 'device_user',
             serializeCurrent: serializePetCompanionSizeScaleBucket,
         },
+    },
+    petsCompanionWidthPx: {
+        schema: PetCompanionWidthPxSchema,
+        default: PET_COMPANION_WIDTH_DEFAULT_PX,
+        description: 'Device-local actual desktop pet width in pixels (80-224)',
+        storageScope: 'local',
     },
     petsAnimationSpeeds: {
         schema: PetCompanionAnimationSpeedsSchema,

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+
+import {
+  OPENCODE_V1_HOOKS_RUNTIME_SOURCE,
+  OPENCODE_V2_RUNTIME_SOURCE,
+} from './opencodePluginRuntimeSource';
 
 export type OpenCodeExternalEventKind =
   | 'started'
@@ -18,7 +22,32 @@ export type OpenCodeExternalBridgeEvent = Readonly<{
   kind: OpenCodeExternalEventKind;
 }>;
 
-type SessionIdPayload = Readonly<{ sessionID?: string }>;
+type SessionIdPayload = Readonly<{ sessionID?: string; messageID?: string }>;
+
+export type OpenCodeV1SessionInfo = Readonly<{
+  sessionId: string;
+  parentID?: string | null;
+  directory?: string | null;
+}>;
+
+export type OpenCodeV1HookOptions = Readonly<{
+  /** When set, events from another canonical workspace are ignored. */
+  workspaceDirectories?: readonly string[];
+  /** Optional session metadata lookup for workspace/parent isolation. */
+  resolveSession?: (sessionId: string) => Promise<OpenCodeV1SessionInfo | null> | OpenCodeV1SessionInfo | null;
+}>;
+
+export type OpenCodeV1Hooks = Readonly<{
+  'chat.message': (input: SessionIdPayload, output?: unknown) => Promise<void>;
+  event: (input: Readonly<{ event: Readonly<{ type?: string; properties?: Record<string, unknown> }> }>) => Promise<void>;
+}>;
+
+export type OpenCodeV2Event = Readonly<{
+  type?: string;
+  id?: string;
+  location?: Readonly<{ directory?: string }>;
+  data?: Record<string, unknown>;
+}>;
 
 export function bridgeInvocation(
   options: Readonly<{ bridge?: string; bridgeArgs?: readonly string[]; source?: string; root?: string }>,
@@ -49,157 +78,47 @@ export function bridgeInvocation(
   return { file: options.bridge, args };
 }
 
-/** OpenCode v1 plugin contract; no message content leaves the process. */
-export function createOpenCodeV1Hooks(
-  send: (event: OpenCodeExternalBridgeEvent) => void | Promise<void>,
-): {
-  'chat.message': (input: SessionIdPayload, output?: unknown) => Promise<void>;
-  event: (input: Readonly<{ event: Readonly<{ type?: string; properties?: Record<string, unknown> }> }>) => Promise<void>;
-} {
-  const runs = new Map<string, { runId: string; sequence: number; permissions: Set<string | null> }>();
-  let queue: Promise<void> = Promise.resolve();
-  const emit = (sessionId: string, kind: OpenCodeExternalEventKind): Promise<void> => {
-    if (kind === 'started') {
-      runs.set(sessionId, { runId: randomUUID(), sequence: 0, permissions: new Set() });
-    }
-    const run = runs.get(sessionId);
-    if (!run) return queue;
-    const event: OpenCodeExternalBridgeEvent = {
-      sessionId,
-      runId: run.runId,
-      sequence: ++run.sequence,
-      kind,
-    };
-    queue = queue.then(() => send(event)).catch(() => {
-      // Do not fail or block the user's task when the companion is unavailable.
-      console.error('[SourcePet] state delivery failed');
-    });
-    if (kind === 'completed' || kind === 'failed' || kind === 'cancelled') runs.delete(sessionId);
-    return queue;
-  };
-  return {
-    'chat.message': async (input) => {
-      if (input?.sessionID) await emit(input.sessionID, 'started');
-    },
-    event: async ({ event }) => {
-      const properties = event.properties ?? {};
-      const id = typeof properties.sessionID === 'string' ? properties.sessionID : undefined;
-      if (!id) return;
-      if (event.type === 'permission.asked') {
-        const run = runs.get(id);
-        if (!run) return;
-        const permissionId = typeof properties.id === 'string' ? properties.id : null;
-        run.permissions.add(permissionId);
-        await emit(id, 'waiting');
-      } else if (event.type === 'permission.replied') {
-        const run = runs.get(id);
-        if (!run) return;
-        const requestId = typeof properties.requestID === 'string'
-          ? properties.requestID
-          : typeof properties.id === 'string'
-            ? properties.id
-            : null;
-        if (!run.permissions.delete(requestId) || run.permissions.size) return;
-        await emit(id, 'resumed');
-      } else if (event.type === 'session.idle') {
-        await emit(id, 'completed');
-      } else if (event.type === 'session.error') {
-        const errorName = (properties.error as { name?: unknown } | undefined)?.name;
-        await emit(id, errorName === 'MessageAbortedError' ? 'cancelled' : 'failed');
-      }
-    },
-  };
-}
-
-export type OpenCodeV2Event = Readonly<{
-  type?: string;
-  id?: string;
-  location?: Readonly<{ directory?: string }>;
-  data?: Record<string, unknown>;
+const v1Runtime = new Function(
+  'randomUUID',
+  'realpathSync',
+  'resolve',
+  `${OPENCODE_V1_HOOKS_RUNTIME_SOURCE}\nreturn { createHooks };`,
+)(randomUUID, realpathSync, resolve) as Readonly<{
+  createHooks: (send: (event: OpenCodeExternalBridgeEvent) => void | Promise<void>, options?: OpenCodeV1HookOptions) => OpenCodeV1Hooks;
 }>;
 
-const OPEN_CODE_V2_LIFECYCLE: Record<string, OpenCodeExternalEventKind> = {
-  'session.execution.started': 'started',
-  'session.execution.succeeded': 'completed',
-  'session.execution.failed': 'failed',
-  'session.execution.interrupted': 'cancelled',
-  'permission.asked': 'waiting',
-  'permission.replied': 'resumed',
-};
+const v2Runtime = new Function(
+  'realpathSync',
+  'resolve',
+  `${OPENCODE_V2_RUNTIME_SOURCE}\nreturn { createV2Mapper, createLocationFilter };`,
+)(realpathSync, resolve) as Readonly<{
+  createV2Mapper: (send: (event: OpenCodeExternalBridgeEvent) => void | Promise<void>) => (event: OpenCodeV2Event) => Promise<void>;
+  createLocationFilter: (directory: string, getSession: (sessionId: string) => Promise<unknown>) => (event: OpenCodeV2Event) => Promise<boolean>;
+}>;
+
+/**
+ * OpenCode v1 plugin contract. Only native terminal assistant evidence can complete a run:
+ * session.idle, disconnects, missing sessions and session.deleted never infer success.
+ * No message content leaves the process. Behavior is evaluated from the same canonical
+ * runtime source that is embedded in exported .mjs packages.
+ */
+export function createOpenCodeV1Hooks(
+  send: (event: OpenCodeExternalBridgeEvent) => void | Promise<void>,
+  options: OpenCodeV1HookOptions = {},
+): OpenCodeV1Hooks {
+  return v1Runtime.createHooks(send, options);
+}
 
 /** OpenCode 2.2.6 server plugin mapper. Duplicate event IDs never restart or finish another run. */
 export function createOpenCodeV2Mapper(
   send: (event: OpenCodeExternalBridgeEvent) => void | Promise<void>,
 ): (event: OpenCodeV2Event) => Promise<void> {
-  const runs = new Map<string, { runId: string; sequence: number; permissions: Set<string> }>();
-  const seen = new Set<string>();
-  return async (event) => {
-    const kind = event.type ? OPEN_CODE_V2_LIFECYCLE[event.type] : undefined;
-    const sessionId = typeof event.data?.sessionID === 'string' ? event.data.sessionID : undefined;
-    if (!kind || !sessionId || !event.id || seen.has(event.id)) return;
-    seen.add(event.id);
-    if (seen.size > 4096) {
-      const oldest = seen.values().next().value;
-      if (oldest !== undefined) seen.delete(oldest);
-    }
-    if (kind === 'started') {
-      runs.set(sessionId, { runId: event.id, sequence: 0, permissions: new Set() });
-      if (runs.size > 1000) {
-        const oldest = runs.keys().next().value;
-        if (oldest !== undefined) runs.delete(oldest);
-      }
-    }
-    const run = runs.get(sessionId);
-    if (!run) return;
-    if (kind === 'waiting') {
-      if (typeof event.data?.id !== 'string' || !event.data.id) return;
-      run.permissions.add(event.data.id);
-    }
-    if (kind === 'resumed') {
-      const requestId = typeof event.data?.requestID === 'string' ? event.data.requestID : '';
-      if (!run.permissions.delete(requestId) || run.permissions.size) return;
-    }
-    const mapped: OpenCodeExternalBridgeEvent = {
-      sessionId,
-      runId: run.runId,
-      sequence: ++run.sequence,
-      kind,
-    };
-    if (kind === 'completed' || kind === 'failed' || kind === 'cancelled') runs.delete(sessionId);
-    await send(mapped);
-  };
-}
-
-function canonicalDirectory(directory: string): string {
-  try {
-    return realpathSync(directory);
-  } catch {
-    return resolve(directory);
-  }
+  return v2Runtime.createV2Mapper(send);
 }
 
 export function createOpenCodeV2LocationFilter(
   directory: string,
   getSession: (sessionId: string) => Promise<unknown>,
 ): (event: OpenCodeV2Event) => Promise<boolean> {
-  const ownDirectory = canonicalDirectory(directory);
-  const cache = new Map<string, boolean>();
-  return async (event) => {
-    if (event.location?.directory) return canonicalDirectory(event.location.directory) === ownDirectory;
-    const id = typeof event.data?.sessionID === 'string' ? event.data.sessionID : undefined;
-    if (!id) return false;
-    if (cache.has(id)) return cache.get(id) === true;
-    const response = await getSession(id) as {
-      data?: { location?: { directory?: string } };
-      location?: { directory?: string };
-    } | null;
-    const directoryValue = response?.data?.location?.directory ?? response?.location?.directory;
-    const matches = Boolean(directoryValue) && canonicalDirectory(directoryValue!) === ownDirectory;
-    cache.set(id, matches);
-    if (cache.size > 1000) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    return matches;
-  };
+  return v2Runtime.createLocationFilter(directory, getSession);
 }

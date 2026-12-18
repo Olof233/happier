@@ -1,3 +1,4 @@
+use super::measured_layout::DesktopPetOverlayMeasuredLayoutPayload;
 use super::{PET_OVERLAY_WINDOW_LABEL, PET_OVERLAY_WINDOW_ROUTE};
 use crate::pet_overlay::placement::{
     resolve_pet_overlay_parking_position, DesktopPetOverlayMonitorRect, DesktopPetOverlayPosition,
@@ -39,6 +40,7 @@ pub(crate) struct DesktopPetOverlayWindowSpec {
     pub resizable: bool,
     pub skip_taskbar: bool,
     pub always_on_top: bool,
+    pub has_shadow: bool,
     pub background_color: Option<Color>,
 }
 
@@ -53,6 +55,7 @@ pub(crate) fn build_pet_overlay_window_spec(always_on_top: bool) -> DesktopPetOv
         resizable: false,
         skip_taskbar: true,
         always_on_top,
+        has_shadow: false,
         background_color: Some(Color(0, 0, 0, 0)),
     }
 }
@@ -80,6 +83,89 @@ pub(crate) fn build_pet_overlay_window_navigation_url(
 
 pub(crate) fn resolve_pet_overlay_ignore_cursor_events(input_locked: bool) -> bool {
     input_locked
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DesktopPetOverlayPointerTarget {
+    Interactive,
+    Transparent,
+    OutsideWindow,
+    Unknown,
+}
+
+fn point_inside_overlay_rect(
+    rect: &super::measured_layout::DesktopPetOverlayRelativeRectPayload,
+    x: f64,
+    y: f64,
+) -> bool {
+    x.is_finite()
+        && y.is_finite()
+        && rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite()
+        && rect.width > 0.0
+        && rect.height > 0.0
+        && x >= rect.x
+        && x <= rect.x + rect.width
+        && y >= rect.y
+        && y <= rect.y + rect.height
+}
+
+pub(crate) fn resolve_pet_overlay_pointer_target(
+    layout: Option<&DesktopPetOverlayMeasuredLayoutPayload>,
+    inside_window: bool,
+    x: f64,
+    y: f64,
+) -> DesktopPetOverlayPointerTarget {
+    if !inside_window {
+        return DesktopPetOverlayPointerTarget::OutsideWindow;
+    }
+    let Some(layout) = layout else {
+        return DesktopPetOverlayPointerTarget::Unknown;
+    };
+    let over_mascot = point_inside_overlay_rect(&layout.mascot, x, y);
+    let over_tray = layout
+        .tray
+        .as_ref()
+        .is_some_and(|rect| point_inside_overlay_rect(rect, x, y));
+    let over_controls = layout
+        .controls
+        .as_ref()
+        .is_some_and(|rect| point_inside_overlay_rect(rect, x, y));
+    if over_mascot || over_tray || over_controls {
+        DesktopPetOverlayPointerTarget::Interactive
+    } else {
+        DesktopPetOverlayPointerTarget::Transparent
+    }
+}
+
+pub(crate) fn resolve_pet_overlay_ignore_cursor_events_for_pointer(
+    input_locked: bool,
+    visible: bool,
+    dragging: bool,
+    target: Option<DesktopPetOverlayPointerTarget>,
+) -> bool {
+    if !visible || resolve_pet_overlay_ignore_cursor_events(input_locked) {
+        return true;
+    }
+    if dragging {
+        return false;
+    }
+    matches!(
+        target,
+        Some(DesktopPetOverlayPointerTarget::Transparent)
+            | Some(DesktopPetOverlayPointerTarget::OutsideWindow)
+    )
+}
+
+pub(crate) fn should_recover_pet_overlay_placement_for_window_event(
+    event: &tauri::WindowEvent,
+) -> bool {
+    matches!(
+        event,
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+    )
 }
 
 pub(crate) fn monitor_to_logical_rect(
@@ -216,24 +302,53 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     app: &AppHandle<R>,
     always_on_top: bool,
 ) -> Result<WebviewWindow<R>, String> {
+    let hidden = crate::hidden_automation::is_enabled();
+    crate::hidden_automation::record_intent(
+        "pet_overlay.level",
+        Some(PET_OVERLAY_WINDOW_LABEL),
+        Some(serde_json::json!({ "alwaysOnTop": always_on_top })),
+    );
     if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
-        let _ = window.set_always_on_top(always_on_top);
+        if !hidden {
+            let _ = window.set_always_on_top(always_on_top);
+        }
         let _ = window.set_visible_on_all_workspaces(true);
+        let _ = window.set_shadow(false);
         apply_pet_overlay_macos_mouse_settings(&window)?;
         navigate_pet_overlay_window_to_route(&window)?;
+        super::register_pet_overlay_window_recovery_listener(app, &window, false);
+        crate::hidden_automation::record_window_state(&window, "pet_overlay.reused");
         return Ok(window);
     }
 
     let spec = build_pet_overlay_window_spec(always_on_top);
-    let builder = WebviewWindowBuilder::new(app, spec.label, WebviewUrl::App(spec.route.into()))
-        .title(spec.title)
-        .decorations(spec.decorations)
-        .resizable(spec.resizable)
-        .always_on_top(spec.always_on_top)
-        .visible_on_all_workspaces(true)
-        .transparent(spec.transparent)
-        .visible(spec.visible)
-        .skip_taskbar(spec.skip_taskbar);
+    let mut builder =
+        WebviewWindowBuilder::new(app, spec.label, WebviewUrl::App(spec.route.into()))
+            .on_navigation(|url| {
+                crate::window_chrome::allow_local_desktop_navigation(
+                    crate::window_chrome::LocalDesktopWindowRole::PetOverlay,
+                    url,
+                )
+            })
+            .on_new_window(|url, _features| {
+                if crate::window_chrome::allow_local_desktop_new_window(&url) {
+                    tauri::webview::NewWindowResponse::Allow
+                } else {
+                    tauri::webview::NewWindowResponse::Deny
+                }
+            })
+            .title(spec.title)
+            .decorations(spec.decorations)
+            .resizable(spec.resizable)
+            .always_on_top(if hidden { false } else { spec.always_on_top })
+            .visible_on_all_workspaces(true)
+            .transparent(spec.transparent)
+            .visible(spec.visible)
+            .shadow(spec.has_shadow)
+            .skip_taskbar(spec.skip_taskbar);
+    if hidden {
+        builder = builder.focused(false);
+    }
 
     #[cfg(target_os = "macos")]
     let builder = if let Some(settings) = resolve_pet_overlay_macos_mouse_settings(true) {
@@ -249,6 +364,20 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
         .map_err(|error| error.to_string())?;
     apply_pet_overlay_macos_mouse_settings(&window)?;
     navigate_pet_overlay_window_to_route(&window)?;
+    super::register_pet_overlay_window_recovery_listener(app, &window, true);
+    if hidden {
+        let window_for_events = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                crate::hidden_automation::record_violation(
+                    "window.focus",
+                    Some(window_for_events.label()),
+                    Some(serde_json::json!({ "reason": "pet_overlay_focused_event" })),
+                );
+            }
+        });
+    }
+    crate::hidden_automation::record_window_state(&window, "pet_overlay.created");
     Ok(window)
 }
 
@@ -262,6 +391,17 @@ fn apply_pet_overlay_macos_mouse_settings<R: Runtime>(
     let ns_window_ptr = window.ns_window().map_err(|error| error.to_string())?;
     let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ns_window_ptr.cast() };
     ns_window.setAcceptsMouseMovedEvents(settings.accepts_mouse_moved_events);
+    ns_window.setHasShadow(false);
+    let mut collection_behavior = ns_window.collectionBehavior();
+    collection_behavior &= !objc2_app_kit::NSWindowCollectionBehavior::Managed;
+    collection_behavior &= !objc2_app_kit::NSWindowCollectionBehavior::Transient;
+    collection_behavior &= !objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace;
+    collection_behavior &= !objc2_app_kit::NSWindowCollectionBehavior::FullScreenPrimary;
+    collection_behavior &= !objc2_app_kit::NSWindowCollectionBehavior::FullScreenNone;
+    collection_behavior |= objc2_app_kit::NSWindowCollectionBehavior::CanJoinAllSpaces;
+    collection_behavior |= objc2_app_kit::NSWindowCollectionBehavior::Stationary;
+    collection_behavior |= objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary;
+    ns_window.setCollectionBehavior(collection_behavior);
     Ok(())
 }
 
@@ -293,11 +433,35 @@ pub(crate) fn park_pet_overlay_window_offscreen<R: Runtime>(
 pub(crate) fn show_pet_overlay_window_if_hidden<R: Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<(), String> {
+    if crate::hidden_automation::is_enabled() {
+        return show_pet_overlay_window(window);
+    }
     let is_visible = window.is_visible().map_err(|error| error.to_string())?;
     if should_show_pet_overlay_window(is_visible) {
-        window.show().map_err(|error| error.to_string())?;
+        show_pet_overlay_window(window)?;
     }
     Ok(())
+}
+
+pub(crate) fn show_pet_overlay_window<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
+    if crate::hidden_automation::is_enabled() {
+        crate::hidden_automation::record_intent("pet_overlay.show", Some(window.label()), None);
+        crate::hidden_automation::record_window_state(window, "pet_overlay.show_requested");
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ns_window_ptr = window.ns_window().map_err(|error| error.to_string())?;
+        let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ns_window_ptr.cast() };
+        // `window.show()` maps to `makeKeyAndOrderFront:`, which steals key focus from the
+        // main window. The pet overlay must appear without becoming key or activating the app.
+        ns_window.orderFrontRegardless();
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.show().map_err(|error| error.to_string())
+    }
 }
 
 fn should_show_pet_overlay_window(is_visible: bool) -> bool {
@@ -349,6 +513,7 @@ mod tests {
         assert!(!spec.resizable);
         assert!(spec.skip_taskbar);
         assert!(spec.always_on_top);
+        assert!(!spec.has_shadow);
         assert_eq!(spec.background_color, Some(Color(0, 0, 0, 0)));
     }
 
@@ -399,6 +564,214 @@ mod tests {
     fn input_locked_overlay_ignores_cursor_events_for_click_through() {
         assert!(resolve_pet_overlay_ignore_cursor_events(true));
         assert!(!resolve_pet_overlay_ignore_cursor_events(false));
+    }
+
+    fn expanded_layout_payload() -> DesktopPetOverlayMeasuredLayoutPayload {
+        use super::super::measured_layout::{
+            DesktopPetOverlayMeasuredLayoutPlacement, DesktopPetOverlayRelativeRectPayload,
+        };
+
+        DesktopPetOverlayMeasuredLayoutPayload {
+            window: DesktopPetOverlayRelativeRectPayload {
+                x: 474.0,
+                y: 330.0,
+                width: 314.0,
+                height: 258.0,
+            },
+            mascot: DesktopPetOverlayRelativeRectPayload {
+                x: 198.0,
+                y: 134.0,
+                width: 116.0,
+                height: 124.0,
+            },
+            tray: Some(DesktopPetOverlayRelativeRectPayload {
+                x: 0.0,
+                y: 0.0,
+                width: 276.0,
+                height: 132.0,
+            }),
+            controls: Some(DesktopPetOverlayRelativeRectPayload {
+                x: 262.0,
+                y: 106.0,
+                width: 30.0,
+                height: 30.0,
+            }),
+            placement: DesktopPetOverlayMeasuredLayoutPlacement::TopEnd,
+        }
+    }
+
+    #[test]
+    fn pointer_target_distinguishes_interactive_pet_tray_controls_and_transparent_blank_regions() {
+        let layout = expanded_layout_payload();
+
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(Some(&layout), true, 250.0, 180.0),
+            DesktopPetOverlayPointerTarget::Interactive,
+            "mascot rect should receive clicks",
+        );
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(Some(&layout), true, 40.0, 40.0),
+            DesktopPetOverlayPointerTarget::Interactive,
+            "capsule/tray rect should receive clicks",
+        );
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(Some(&layout), true, 270.0, 115.0),
+            DesktopPetOverlayPointerTarget::Interactive,
+            "context/menu controls should receive clicks",
+        );
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(Some(&layout), true, 20.0, 240.0),
+            DesktopPetOverlayPointerTarget::Transparent,
+            "transparent expanded-window blanks should pass clicks through",
+        );
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(Some(&layout), false, 0.0, 0.0),
+            DesktopPetOverlayPointerTarget::OutsideWindow,
+        );
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(None, true, 20.0, 20.0),
+            DesktopPetOverlayPointerTarget::Unknown,
+            "before metrics arrive, keep the window interactive instead of guessing",
+        );
+    }
+
+    #[test]
+    fn collapsed_layout_only_treats_mascot_and_controls_as_interactive() {
+        use super::super::measured_layout::{
+            DesktopPetOverlayMeasuredLayoutPlacement, DesktopPetOverlayRelativeRectPayload,
+        };
+        let layout = DesktopPetOverlayMeasuredLayoutPayload {
+            window: DesktopPetOverlayRelativeRectPayload {
+                x: 700.0,
+                y: 500.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            mascot: DesktopPetOverlayRelativeRectPayload {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            tray: None,
+            controls: None,
+            placement: DesktopPetOverlayMeasuredLayoutPlacement::Compact,
+        };
+
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(Some(&layout), true, 10.0, 10.0),
+            DesktopPetOverlayPointerTarget::Interactive,
+        );
+        assert_eq!(
+            resolve_pet_overlay_pointer_target(Some(&layout), true, -1.0, 10.0),
+            DesktopPetOverlayPointerTarget::Transparent,
+        );
+    }
+
+    #[test]
+    fn pointer_target_uses_the_actual_pixel_width_mascot_bounds_at_the_maximum_width() {
+        use super::super::measured_layout::{
+            DesktopPetOverlayMeasuredLayoutPlacement, DesktopPetOverlayRelativeRectPayload,
+        };
+        let mascot_height = 224.0 * (208.0 / 192.0);
+        let layout = DesktopPetOverlayMeasuredLayoutPayload {
+            window: DesktopPetOverlayRelativeRectPayload {
+                x: 600.0,
+                y: 400.0,
+                width: 248.0,
+                height: 267.0,
+            },
+            mascot: DesktopPetOverlayRelativeRectPayload {
+                x: 24.0,
+                y: 267.0 - mascot_height,
+                width: 224.0,
+                height: mascot_height,
+            },
+            tray: None,
+            controls: None,
+            placement: DesktopPetOverlayMeasuredLayoutPlacement::Compact,
+        };
+
+        for (x, y) in [(24.0, 267.0 - mascot_height), (248.0, 267.0), (135.0, 140.0)] {
+            assert_eq!(
+                resolve_pet_overlay_pointer_target(Some(&layout), true, x, y),
+                DesktopPetOverlayPointerTarget::Interactive,
+                "inside 224px mascot bounds must stay interactive at ({x}, {y})",
+            );
+        }
+        for (x, y) in [(23.0, 140.0), (135.0, 20.0), (249.0, 140.0)] {
+            assert_eq!(
+                resolve_pet_overlay_pointer_target(Some(&layout), true, x, y),
+                DesktopPetOverlayPointerTarget::Transparent,
+                "outside 224px mascot bounds must pass clicks through at ({x}, {y})",
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_policy_keeps_explicit_input_lock_drag_sessions_and_interactive_regions_clickable() {
+        use DesktopPetOverlayPointerTarget::*;
+
+        assert!(resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            true,
+            true,
+            false,
+            Some(Interactive),
+        ));
+        assert!(resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            false,
+            false,
+            false,
+            Some(Interactive),
+        ));
+        assert!(!resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            false,
+            true,
+            false,
+            Some(Interactive),
+        ));
+        assert!(!resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            false,
+            true,
+            false,
+            Some(Unknown),
+        ));
+        assert!(resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            false,
+            true,
+            false,
+            Some(Transparent),
+        ));
+        assert!(resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            false,
+            true,
+            false,
+            Some(OutsideWindow),
+        ));
+        assert!(!resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            false,
+            true,
+            true,
+            Some(Transparent),
+        ));
+        assert!(!resolve_pet_overlay_ignore_cursor_events_for_pointer(
+            false,
+            true,
+            true,
+            Some(OutsideWindow),
+        ));
+    }
+
+    #[test]
+    fn display_recovery_trigger_reacts_to_window_move_events_only() {
+        use tauri::{PhysicalPosition, WindowEvent};
+
+        assert!(should_recover_pet_overlay_placement_for_window_event(
+            &WindowEvent::Moved(PhysicalPosition::new(10, 20)),
+        ));
+        assert!(!should_recover_pet_overlay_placement_for_window_event(
+            &WindowEvent::Focused(false),
+        ));
     }
 
     #[test]

@@ -6,6 +6,7 @@ import type {
     BackendTargetRefV1,
     SessionAgentTransitionBriefPreviewV1,
     SessionHandoffContextV1,
+    SessionWorkStateV1,
     WorkspaceHandoffFactsV1,
 } from '@happier-dev/protocol';
 
@@ -24,6 +25,22 @@ import { t } from '@/text';
 import { readHandedOverBriefSections } from './handedOverBriefSections';
 
 export const AGENT_TRANSITION_HANDED_OVER_MODAL_TEST_ID = 'agent-transition-handed-over-modal';
+
+const HANDED_OVER_SECTION_LABEL_KEYS = {
+    session_context: 'session.agentContinuation.handedOver.sections.session_context',
+    recent_transcript: 'session.agentContinuation.handedOver.sections.recent_transcript',
+    handoff_context: 'session.agentContinuation.handedOver.sections.handoff_context',
+    workspace_facts: 'session.agentContinuation.handedOver.sections.workspace_facts',
+    work_state: 'session.agentContinuation.handedOver.sections.work_state',
+} as const satisfies Record<string, Parameters<typeof t>[0]>;
+
+function resolveHandedOverSectionLabel(container: string | null, fallback: string | null): string | null {
+    if (container !== null && Object.prototype.hasOwnProperty.call(HANDED_OVER_SECTION_LABEL_KEYS, container)) {
+        return t(HANDED_OVER_SECTION_LABEL_KEYS[container as keyof typeof HANDED_OVER_SECTION_LABEL_KEYS]);
+    }
+    return fallback;
+}
+
 
 /** What the card can say, in the order it learns it. */
 type HandedOverContextState =
@@ -50,6 +67,7 @@ export type AgentTransitionHandedOverContextModalProps = CustomModalInjectedProp
     targetBackendTarget?: BackendTargetRefV1;
     handoffContext?: SessionHandoffContextV1;
     workspaceFacts?: WorkspaceHandoffFactsV1;
+    workState?: SessionWorkStateV1;
     /** Scrolls this Session's transcript to the last message the brief could include. */
     onJumpToCutoff: (() => void) | null;
 }>;
@@ -86,6 +104,7 @@ export function AgentTransitionHandedOverContextModal(
         targetBackendTarget,
         handoffContext,
         workspaceFacts,
+        workState,
     } = props;
     const [attempt, setAttempt] = React.useState(0);
     const [state, setState] = React.useState<HandedOverContextState>({ kind: 'loading' });
@@ -111,6 +130,7 @@ export function AgentTransitionHandedOverContextModal(
             ...(targetBackendTarget ? { targetBackendTarget } : {}),
             ...(handoffContext ? { handoffContext } : {}),
             ...(workspaceFacts ? { workspaceFacts } : {}),
+            ...(workState ? { workState } : {}),
         })
             .catch((): SessionAgentTransitionBriefPreviewQueryV1 => ({ status: 'indeterminate' }))
             .then((query) => {
@@ -133,6 +153,7 @@ export function AgentTransitionHandedOverContextModal(
         targetBackendTarget,
         handoffContext,
         workspaceFacts,
+        workState,
     ]);
 
     const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
@@ -214,7 +235,7 @@ export function AgentTransitionHandedOverContextModal(
                             {section.label ? (
                                 <View style={styles.sectionHeading}>
                                     <Text style={[styles.sectionLabel, { color: theme.colors.text.tertiary }]} numberOfLines={1}>
-                                        {section.label}
+                                        {resolveHandedOverSectionLabel(section.container, section.label)}
                                     </Text>
                                     {section.attributes ? (
                                         <Text

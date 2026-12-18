@@ -21,6 +21,8 @@ export * from './claudeDesktopSessions';
 export * from './claudeCoworkSessions';
 export * from './claudeDesktopLive';
 export * from './opencodeLive';
+export * from './sourceFocus';
+export * from './sourceMonitor';
 export * from './opencodeDebug';
 export * from './hookConfig';
 export * from './coworkPlugin';

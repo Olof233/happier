@@ -117,6 +117,7 @@ export function PetsAnimationSettingsSection(props: PetsAnimationSettingsSection
                     <PetSprite
                         frame={frame}
                         spritesheetSource={previewSpritesheet.source ?? fallbackSpriteSource}
+                        atlasHeight={previewSpritesheet.atlasHeight}
                         scale={PREVIEW_SPRITE_SCALE}
                     />
                 </View>

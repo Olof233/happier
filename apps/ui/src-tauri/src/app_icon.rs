@@ -124,13 +124,21 @@ pub fn register(app: &tauri::App) {
         }
     };
     let choice = AppIconChoice::load(path);
-    apply_app_icon(&choice.current());
+    if !crate::hidden_automation::is_enabled() {
+        apply_app_icon(&choice.current());
+    } else {
+        crate::hidden_automation::record_lifecycle("app_icon.skipped", None);
+    }
     app.manage(choice);
 }
 
 /// macOS: re-applies the chosen Dock icon, e.g. after leaving menu-bar mode. Main thread only.
 #[cfg(target_os = "macos")]
 pub fn reapply<R: Runtime>(app: &AppHandle<R>) {
+    if crate::hidden_automation::is_enabled() {
+        crate::hidden_automation::record_intent("app_icon.reapply.blocked", None, None);
+        return;
+    }
     let icon_id = app
         .try_state::<AppIconChoice>()
         .map(|choice| choice.current())
@@ -141,6 +149,10 @@ pub fn reapply<R: Runtime>(app: &AppHandle<R>) {
 /// Windows and Linux: gives a newly built main window the chosen icon. The default keeps the bundle's.
 #[cfg(not(target_os = "macos"))]
 pub fn apply_to_window<R: Runtime>(app: &AppHandle<R>, window: &tauri::WebviewWindow<R>) {
+    if crate::hidden_automation::is_enabled() {
+        crate::hidden_automation::record_intent("app_icon.window_apply.blocked", Some(window.label()), None);
+        return;
+    }
     let Some(choice) = app.try_state::<AppIconChoice>() else {
         return;
     };
@@ -236,7 +248,13 @@ pub async fn desktop_set_app_icon<R: Runtime>(app: AppHandle<R>, icon_id: String
         .try_state::<AppIconChoice>()
         .ok_or_else(|| "app icon state unavailable".to_string())?;
     #[cfg(target_os = "macos")]
-    {
+    if crate::hidden_automation::is_enabled() {
+        crate::hidden_automation::record_intent(
+            "app_icon.set.blocked",
+            None,
+            Some(serde_json::json!({ "iconId": icon_id })),
+        );
+    } else {
         let applied_id = icon_id.clone();
         app.run_on_main_thread(move || apply_app_icon(&applied_id))
             .map_err(|error| error.to_string())?;

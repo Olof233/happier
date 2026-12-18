@@ -40,12 +40,14 @@ describe('desktopPetOverlayBridge', () => {
                 inputLocked: false,
                 anchor: 'bottomRight',
             },
+            desktopPetWidthPx: 224,
         });
 
         expect(invokeTauriMock).toHaveBeenCalledWith('sync_desktop_pet_overlay_state', {
             payload: expect.objectContaining({
                 visible: true,
                 nativeMouseTrackingEnabled: true,
+                desktopPetWidthPx: 224,
                 activity: expect.objectContaining({
                     state: 'running',
                     sessionId: 'session-1',
@@ -102,6 +104,25 @@ describe('desktopPetOverlayBridge', () => {
         await bridge.resetDesktopPetOverlayPosition();
         await bridge.emitDesktopPetOverlayInteractionResult({ requestId: 'request-1', ok: true });
         await bridge.showMainWindowFromDesktopPetOverlay({ reason: 'mascot-click' });
+        await bridge.showMainWindowFromDesktopPetOverlay({ reason: 'open-sources' });
+        await bridge.requestDesktopPetOverlayTrayAction({
+            id: 'external:codex:native-1',
+            dismissKey: 'external:codex:native-1',
+            sessionId: 'native-1',
+            status: 'review',
+            priority: 2,
+            title: 'External task',
+            subtitle: null,
+            activityAtMs: 1,
+            expiresAtMs: null,
+            actions: { open: true, dismiss: true, quickReply: false },
+            origin: 'external',
+            sourceId: 'codex',
+            nativeSessionId: 'native-1',
+            runId: 'run-1',
+        });
+        await bridge.requestDesktopPetOverlayHide();
+        await bridge.requestDesktopPetOverlayQuit();
 
         expect(invokeTauriMock.mock.calls.map(([command]) => command)).toEqual([
             'desktop_pet_overlay_read_window_state',
@@ -115,6 +136,10 @@ describe('desktopPetOverlayBridge', () => {
             'desktop_pet_overlay_reset_position',
             'emit_desktop_pet_overlay_interaction_result',
             'desktop_pet_overlay_show_main_window',
+            'desktop_pet_overlay_show_main_window',
+            'desktop_pet_overlay_request_tray_action',
+            'desktop_pet_overlay_request_hide',
+            'desktop_pet_overlay_request_quit',
         ]);
         expect(invokeTauriMock).toHaveBeenCalledWith('desktop_pet_overlay_apply_drag_delta', {
             payload: {
@@ -147,6 +172,11 @@ describe('desktopPetOverlayBridge', () => {
                 controls: { x: 310, y: 176, width: 30, height: 30 },
             },
         });
+        expect(invokeTauriMock).toHaveBeenCalledWith('desktop_pet_overlay_show_main_window', {
+            payload: { reason: 'open-sources' },
+        });
+        expect(invokeTauriMock).toHaveBeenCalledWith('desktop_pet_overlay_request_hide', undefined);
+        expect(invokeTauriMock).toHaveBeenCalledWith('desktop_pet_overlay_request_quit', undefined);
     });
 
     it('ignores element metric sync outside the Tauri desktop shell', async () => {
@@ -270,6 +300,10 @@ describe('desktopPetOverlayBridge', () => {
         await bridge.listenDesktopPetOverlayInteractionResult(() => {});
         expect(typeof bridge.listenDesktopPetOverlayShowMainWindowRequested).toBe('function');
         await bridge.listenDesktopPetOverlayShowMainWindowRequested(() => {});
+        expect(typeof bridge.listenDesktopPetOverlayTrayActionRequested).toBe('function');
+        await bridge.listenDesktopPetOverlayTrayActionRequested(() => {});
+        expect(typeof bridge.listenDesktopPetOverlayHideRequested).toBe('function');
+        await bridge.listenDesktopPetOverlayHideRequested(() => {});
         expect(typeof bridge.listenDesktopPetOverlayNativeMouse).toBe('function');
         await bridge.listenDesktopPetOverlayNativeMouse(() => {});
 
@@ -277,12 +311,16 @@ describe('desktopPetOverlayBridge', () => {
             windowStateChanged: 'desktop_pet_overlay_window_state_changed',
             interactionResult: 'desktop_pet_overlay_interaction_result',
             showMainWindowRequested: 'desktop_pet_overlay_show_main_window_requested',
+            trayActionRequested: 'desktop_pet_overlay_tray_action_requested',
+            hideRequested: 'desktop_pet_overlay_hide_requested',
             nativeMouseChanged: 'desktop_pet_overlay_native_mouse_changed',
         });
         expect(listenTauriEventMock.mock.calls.map(([eventName]) => eventName)).toEqual([
             'desktop_pet_overlay_window_state_changed',
             'desktop_pet_overlay_interaction_result',
             'desktop_pet_overlay_show_main_window_requested',
+            'desktop_pet_overlay_tray_action_requested',
+            'desktop_pet_overlay_hide_requested',
             'desktop_pet_overlay_native_mouse_changed',
         ]);
     });

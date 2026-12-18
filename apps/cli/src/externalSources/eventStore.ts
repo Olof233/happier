@@ -75,6 +75,12 @@ function loadState(raw: unknown): SessionState {
  const title=sanitizeTitle(s.title);
  return {id:sessionKey(s.sourceId,s.sessionId),sourceId:s.sourceId,sessionId:s.sessionId,runId:s.runId,sequence:s.sequence,kind:s.kind,updatedAt:timestamp(s.updatedAt),retiredRuns:Array.isArray(s.retiredRuns)?s.retiredRuns.filter(identifier).slice(-128):[],eventIds:Array.isArray(s.eventIds)?s.eventIds.filter(identifier).slice(-128):[],...title!==undefined?{title}:{}};
 }
+export interface CoreMigrationSnapshot {
+ sessions: SessionState[];
+ pending: PetEvent[];
+ notificationTransitions: SessionState[];
+}
+
 export class CoreStore {
  public sessions: SessionState[] = [];
  public acceptedTransitions: SessionState[] = [];
@@ -117,6 +123,78 @@ export class CoreStore {
   });
   this.queue=task.catch(()=>{});return task;
  }
+ /** Read a validated copy of the session state for legacy migration planning and backups. */
+ readMigrationSnapshot(): Promise<CoreMigrationSnapshot> {
+  const task = this.queue.then(async () => {
+   await this.load();
+   return structuredClone({
+    sessions: this.sessions,
+    pending: this.pending,
+    notificationTransitions: this.notificationOutbox,
+   });
+  });
+  this.queue = task.catch(() => {});
+  return task;
+ }
+
+ /** Replace session state atomically after validating a complete migration snapshot. */
+ writeMigrationSnapshot(snapshot: CoreMigrationSnapshot): Promise<void> {
+  const task = this.queue.then(async () => {
+   const parsed = parseStoredCoreSnapshot({
+    version: 1,
+    sessions: snapshot.sessions,
+    pending: snapshot.pending,
+    notificationTransitions: snapshot.notificationTransitions,
+   }, this.outboxLimit);
+   await this.load();
+   const previous = structuredClone({ sessions: this.sessions, pending: this.pending, notificationTransitions: this.notificationOutbox });
+   try {
+    await atomicJSON(path.join(this.root, 'sessions.json'), {
+     version: 1,
+     sessions: parsed.sessions,
+     pending: parsed.pending,
+     notificationTransitions: parsed.notificationTransitions,
+    } satisfies Snapshot);
+   } catch (error) {
+    this.sessions = previous.sessions;
+    this.pending = previous.pending;
+    this.notificationOutbox = previous.notificationTransitions;
+    throw error;
+   }
+   this.sessions = parsed.sessions;
+   this.pending = parsed.pending;
+   this.notificationOutbox = parsed.notificationTransitions;
+   this.acceptedTransitions = [];
+  });
+  this.queue = task.catch(() => {});
+  return task;
+ }
+
+ /** Restore a migration backup without requiring the current session file to be readable. */
+ restoreMigrationSnapshot(snapshot: CoreMigrationSnapshot): Promise<void> {
+  const task = this.queue.then(async () => {
+   const parsed = parseStoredCoreSnapshot({
+    version: 1,
+    sessions: snapshot.sessions,
+    pending: snapshot.pending,
+    notificationTransitions: snapshot.notificationTransitions,
+   }, this.outboxLimit);
+   await atomicJSON(path.join(this.root, 'sessions.json'), {
+    version: 1,
+    sessions: parsed.sessions,
+    pending: parsed.pending,
+    notificationTransitions: parsed.notificationTransitions,
+   } satisfies Snapshot);
+   this.sessions = parsed.sessions;
+   this.pending = parsed.pending;
+   this.notificationOutbox = parsed.notificationTransitions;
+   this.acceptedTransitions = [];
+   this.loaded = true;
+  });
+  this.queue = task.catch(() => {});
+  return task;
+ }
+
  private saveSnapshot(notificationTransitions=this.notificationOutbox): Promise<void> {
   return atomicJSON(path.join(this.root,'sessions.json'),{version:1,sessions:this.sessions,pending:this.pending,notificationTransitions} satisfies Snapshot);
  }

@@ -11,6 +11,7 @@ import {
 } from '@/sync/domains/state/storage';
 import { serverFetch } from '@/sync/http/client';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { applyExpoNativeBadgeState } from './channels/applyExpoNativeBadgeState';
@@ -58,6 +59,7 @@ export function ActivityBadgeRuntime(): React.ReactElement | null {
     const { updateAvailable } = useUpdates();
     const { hasUnread: changelogHasUnread } = useChangelog();
     const isTauriDesktopHost = isTauriDesktop();
+    const desktopLocalMode = isDesktopLocalMode();
     const shouldApplyBadgeRuntime = isTauriDesktopHost || Platform.OS !== 'web';
     const [serverBadgeSnapshot, setServerBadgeSnapshot] = React.useState<ServerBadgeSnapshot | null>(null);
 
@@ -76,7 +78,7 @@ export function ActivityBadgeRuntime(): React.ReactElement | null {
     ]);
 
     const badgesEnabled = activityBadgesEnabled !== false;
-    const serverSnapshotAllowed = badgesEnabled && canUseServerBadgeSnapshot(sessionOptions);
+    const serverSnapshotAllowed = !desktopLocalMode && badgesEnabled && canUseServerBadgeSnapshot(sessionOptions);
     const localBadgeSnapshot = useLocalActivityBadgeSnapshot({
         badgesEnabled,
         friendRequestCount:
@@ -113,6 +115,7 @@ export function ActivityBadgeRuntime(): React.ReactElement | null {
         activeServer.generation,
         activeServer.serverId,
         activeServer.serverUrl,
+        desktopLocalMode,
         serverSnapshotAllowed,
         shouldApplyBadgeRuntime,
     ]);

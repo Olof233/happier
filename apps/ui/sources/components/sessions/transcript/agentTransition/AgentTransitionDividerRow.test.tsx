@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
+import type { SessionHandoffContextV1, WorkspaceHandoffFactsV1 } from '@happier-dev/protocol';
 import type { AgentEvent } from '@/sync/typesRaw';
 
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
@@ -56,6 +57,8 @@ type ShownHandedOverContextModal = Readonly<{
         sessionId: string;
         sourceCutoffSeqInclusive: number;
         returningAgentLastSeenSeqInclusive: number | null;
+        handoffContext?: SessionHandoffContextV1;
+        workspaceFacts?: WorkspaceHandoffFactsV1;
         onJumpToCutoff: unknown;
     }>;
 }>;

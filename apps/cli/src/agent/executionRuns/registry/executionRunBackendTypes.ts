@@ -24,6 +24,8 @@ export type ExecutionRunBackendFactoryOptions = Readonly<{
    */
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   permissionMode: string;
+  /** Interactive local chat keeps every provider-native approval prompt instead of execution-run auto policy. */
+  nativePermissions?: boolean;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   /** Lazily resolves the run's canonical, memoized Happier MCP server set. */
   resolveMcpServers?: () => Promise<Record<string, McpServerConfig>>;

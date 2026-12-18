@@ -2,6 +2,9 @@
 // are intentionally unused here. The ordinary library test target still checks them normally.
 #![allow(dead_code, unused_imports)]
 
+#[path = "support/hidden_native_env.rs"]
+mod hidden_native_env;
+
 #[cfg(target_os = "macos")]
 #[path = "../src/macos_window_frame.rs"]
 mod macos_window_frame;
@@ -22,6 +25,7 @@ fn main() {
     // Cargo forwards filters and options even with harness=false. Only our explicit marker
     // selects a child phase; ordinary cargo-test arguments still run the coordinator.
     if args.get(1).map(String::as_str) != Some("--window-frame-phase") {
+        let env = hidden_native_env::create("happier-main-window-frame-");
         let name = format!("happier-main-window-test-{}", std::process::id());
         let mut passed = true;
         for phase in [
@@ -35,6 +39,7 @@ fn main() {
         ] {
             let mut child = std::process::Command::new(&args[0]);
             child.args(["--window-frame-phase", phase, &name]);
+            env.configure_command(&mut child);
             if phase == "tauri-restore" {
                 child.arg("--menu-bar");
             }
@@ -42,12 +47,23 @@ fn main() {
             passed &= status.success();
         }
         assert!(passed, "native window frame regression failed");
+        let summary = env.validate_audit(true);
+        assert!(
+            summary.intents.iter().any(|intent| {
+                intent.get("action").and_then(serde_json::Value::as_str) == Some("main_window.show")
+            }),
+            "tauri restore should retain the hidden show intent"
+        );
         println!("main window frame survives recreation, restart and an off-screen saved position");
         return;
     }
 
     let phase = args.get(2).expect("child phase");
     let name = args.get(3).expect("child autosave name");
+    hidden_automation::record_lifecycle(
+        "started",
+        Some(serde_json::json!({ "harness": "macos_window_frame_test", "phase": phase })),
+    );
     if phase.starts_with("tauri-") {
         run_tauri_phase(phase == "tauri-save");
         return;
@@ -167,6 +183,7 @@ fn run_tauri_phase(save: bool) {
             }
             window_chrome::register(app)?;
             if save {
+                hidden_automation::record_snapshot(app.handle(), "tauri_save");
                 let window = handle
                     .get_webview_window("main")
                     .expect("startup main window");
@@ -182,26 +199,33 @@ fn run_tauri_phase(save: bool) {
                     handle.exit(0);
                 })?;
             } else {
-                assert!(
-                    handle.get_webview_window("main").is_none(),
-                    "login stays tray-only"
-                );
-                // Tray Open creates and presents a main window from a worker thread.
+                // Legacy --menu-bar login start now creates the local main window silently: it must
+                // stay hidden, unfocused and never probe/attach to a background service.
+                let window = handle
+                    .get_webview_window("main")
+                    .expect("local desktop creates its main window hidden");
+                window
+                    .with_webview(move |webview| {
+                        let native = unsafe { &*webview.ns_window().cast::<NSWindow>() };
+                        assert_eq!(
+                            native.frame(),
+                            NSRect::new(NSPoint::new(150.0, 160.0), NSSize::new(1000.0, 700.0)),
+                            "local background creation restores the saved frame",
+                        );
+                        assert!(
+                            !native.isVisible(),
+                            "--menu-bar login start must not show the main window"
+                        );
+                        assert!(
+                            !native.isKeyWindow(),
+                            "--menu-bar login start must not focus the main window"
+                        );
+                    })
+                    .expect("inspect hidden background main window");
+                // Explicit tray Open still routes through the local show intent without focusing.
                 let present = move || {
                     window_chrome::show_main_window(&handle).expect("open main window");
-                    let window = handle.get_webview_window("main").expect("main window");
-                    window
-                        .with_webview(move |webview| {
-                            let native = unsafe { &*webview.ns_window().cast::<NSWindow>() };
-                            assert_eq!(
-                                native.frame(),
-                                NSRect::new(NSPoint::new(150.0, 160.0), NSSize::new(1000.0, 700.0)),
-                                "the production creation and show path restores the frame",
-                            );
-                            assert!(native.isVisible());
-                            handle.exit(0);
-                        })
-                        .expect("inspect presented window");
+                    handle.exit(0);
                 };
                 std::thread::spawn(move || {
                     // A worker failure must fail this child, not leave its native event loop open.

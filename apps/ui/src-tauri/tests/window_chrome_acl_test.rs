@@ -93,6 +93,8 @@ fn main_window_can_show_notifications_and_consume_pending_clicks() {
 
     for command in [
         "desktop_show_clickable_notification",
+        "desktop_notification_permission_state",
+        "desktop_request_notification_permission",
         "desktop_take_pending_notification_data",
     ] {
         assert!(

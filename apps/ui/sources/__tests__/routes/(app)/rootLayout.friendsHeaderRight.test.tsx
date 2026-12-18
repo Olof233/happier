@@ -30,9 +30,14 @@ vi.mock('@/components/navigation/mobile/chrome/MobileBottomChromeHost', () => ({
     MobileBottomChromeHost: () => React.createElement('MobileBottomChromeHost'),
 }));
 
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ isAuthenticated: false }),
-}));
+vi.mock('@/auth/context/AuthContext', () => {
+    const auth = { isAuthenticated: false };
+    return {
+        useAuth: () => auth,
+        useOptionalAuth: () => auth,
+        getCurrentAuth: () => auth,
+    };
+});
 
 vi.mock('@/auth/routing/authRouting', () => ({
     isPublicRouteForUnauthenticated: () => true,

@@ -1,6 +1,17 @@
 import { invokeTauri } from '@/utils/platform/tauri';
 
-import type { DesktopTrayState } from './buildDesktopTrayState';
+import type { DesktopTrayLabels, DesktopTrayState } from './buildDesktopTrayState';
+
+/** Local desktop tray push: only localized labels and local pet visibility, never service/relay facts. */
+export type DesktopLocalTrayState = Readonly<{
+    labels: DesktopTrayLabels;
+    petVisible: boolean;
+}>;
+
+export async function applyLocalTauriTrayState(state: DesktopLocalTrayState): Promise<'settings' | null> {
+    const destination = await invokeTauri<string | null>('desktop_set_tray_state', { state });
+    return destination === 'settings' ? 'settings' : null;
+}
 
 /**
  * What a tray item asked for while the main window was being built again (menu-bar mode): a screen,

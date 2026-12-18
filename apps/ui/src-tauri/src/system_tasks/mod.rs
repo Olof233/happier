@@ -79,7 +79,11 @@ pub async fn start_system_task(
     state: State<'_, SystemTasksState>,
     spec_json: String,
 ) -> Result<StartSystemTaskResponse, String> {
-    parse_system_task_spec_json(&spec_json)?;
+    let parsed_spec = parse_system_task_spec_json(&spec_json)?;
+    crate::hidden_automation::record_lifecycle(
+        "system_task.start",
+        Some(serde_json::json!({ "kind": parsed_spec.kind })),
+    );
 
     let _starting = state.reserve_start()?;
 
@@ -119,9 +123,14 @@ pub(crate) fn run_system_task_for_native(app: &AppHandle, spec_json: &str) -> Na
         code: code.to_string(),
         message,
     };
-    if let Err(message) = parse_system_task_spec_json(spec_json) {
-        return failed("invalid_spec", message);
-    }
+    let parsed_spec = match parse_system_task_spec_json(spec_json) {
+        Ok(spec) => spec,
+        Err(message) => return failed("invalid_spec", message),
+    };
+    crate::hidden_automation::record_lifecycle(
+        "system_task.start",
+        Some(serde_json::json!({ "kind": parsed_spec.kind })),
+    );
     let state = app.state::<SystemTasksState>();
     let _running = match state.reserve_start() {
         Ok(reservation) => reservation,

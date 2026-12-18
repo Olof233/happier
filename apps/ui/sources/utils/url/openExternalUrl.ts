@@ -1,5 +1,5 @@
 import { Linking, Platform } from 'react-native';
-import { invokeTauri, isTauriDesktop } from '@/utils/platform/tauri';
+import { isTauriDesktop } from '@/utils/platform/tauri';
 
 const SAFE_EXTERNAL_URL_SCHEME_PATTERN = /^(https?:\/\/|mailto:)/i;
 
@@ -12,13 +12,9 @@ export async function openExternalUrl(
 
   const platformOS = String(opts?.platformOS ?? Platform.OS ?? '').toLowerCase();
   if (platformOS === 'web' && isTauriDesktop()) {
-    try {
-      await invokeTauri('plugin:opener|open_url', { url: normalized });
-      return true;
-    } catch {
-      console.error('Tauri could not open an external URL');
-      return false;
-    }
+    // Local desktop builds do not ship a remote URL opener and never navigate to remote links
+    // implicitly. Callers keep their local UI intact; the request is refused without side effects.
+    return false;
   }
   if (platformOS === 'web') {
     try {

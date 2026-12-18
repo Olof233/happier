@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 
-import { atomicJSON, defaultRoot, makeEvent, prepare, readJSON, writeEvent } from './eventStore';
+import { resolveCliHappyHomeDir } from '@/utils/path/resolveCliHappyHomeDir';
+import { atomicJSON, makeEvent, prepare, readJSON, writeEvent } from './eventStore';
 import type { EventKind, PetEvent } from './types';
 
 const hookKinds: Record<string, EventKind> = {
@@ -140,7 +141,10 @@ export async function handleHook(
       run = {
         source: sourceId,
         session,
-        run: randomUUID(),
+        // Codex/Claude provide a provider turn id on native hooks; keep it as
+        // the run identity so managed-session projections can correlate the
+        // same task across sources. Fall back to a fresh UUID when absent.
+        run: turn ?? randomUUID(),
         sequence: 0,
         touched: Date.now() / 1000,
         ...(turn ? { turn } : {}),
@@ -205,7 +209,11 @@ export async function runBridge(args: string[], stdinData?: Uint8Array): Promise
     if (!name?.startsWith('--') || value === undefined || options.has(name)) throw new Error('Invalid bridge arguments');
     options.set(name, value);
   }
-  const root = options.get('--root') ?? defaultRoot();
+  const envRoot = typeof process.env.HAPPIER_EXTERNAL_SOURCES_ROOT === 'string'
+    ? process.env.HAPPIER_EXTERNAL_SOURCES_ROOT.trim()
+    : '';
+  const root = options.get('--root')
+    ?? (envRoot || path.join(resolveCliHappyHomeDir(process.env), 'external-sources'));
   const sourceId = options.get('--source');
   const sourceKind = options.get('--source-kind') as HookSourceKind | undefined;
   if (sourceKind !== undefined && !['codex', 'claude-code', 'claude-cowork'].includes(sourceKind)) {

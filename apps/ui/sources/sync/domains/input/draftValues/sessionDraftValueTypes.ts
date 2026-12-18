@@ -3,6 +3,8 @@ import {
     ComposerAgentContinuationIntentV1Schema,
     ParticipantRecipientV1Schema,
     SessionAgentTransitionInputV1Schema,
+    SessionHandoffContextModeV1Schema,
+    SessionHandoffContextV1Schema,
 } from '@happier-dev/protocol';
 import { z } from 'zod';
 
@@ -190,6 +192,8 @@ export type SessionArmedAgentContinuationSubmissionCurrentness = Readonly<
 export const SessionArmedAgentContinuationSubmissionSchema = z.object({
     localId: z.string().trim().min(1),
     input: SessionAgentTransitionInputV1Schema,
+    handoffContext: SessionHandoffContextV1Schema.optional(),
+    handoffContextMode: SessionHandoffContextModeV1Schema.optional(),
     currentness: SessionArmedAgentContinuationSubmissionCurrentnessSchema.optional(),
 }).strict().superRefine((submission, context) => {
     if (submission.input.localId === submission.localId) return;
@@ -210,6 +214,13 @@ export const SessionArmedAgentContinuationSchema = z.object({
     // choice rather than a model called default. An unreadable arm is dropped
     // whole: a restored arm that named the wrong model would be worse than none.
     modelLabel: z.string().min(1).nullable().optional(),
+    /**
+     * Optional structured handoff notes the reader chose for this armed switch.
+     * Lives and dies with the arm (draft), and the first issued snapshot is
+     * retained on `submission` so a retry sends the same notes.
+     */
+    handoffContext: SessionHandoffContextV1Schema.optional(),
+    handoffContextMode: SessionHandoffContextModeV1Schema.optional(),
     /**
      * Written before dispatch so a remount retries the same logical message.
      * This is the exact user-message snapshot, not a transition receipt,

@@ -1,6 +1,6 @@
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
-import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId, StartSessionResult } from '@/agent/core';
+import type { AgentBackend, AgentMessage, AgentMessageHandler, AgentPromptAcceptance, SessionId, StartSessionResult } from '@/agent/core';
 import type { PermissionMode } from '@/api/types';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { createCodexAppServerRuntime, type CodexAppServerRuntimeSession } from '@/backends/codex/appServer/runtime';
@@ -116,6 +116,8 @@ export function createCodexAppServerExecutionRunBackend(args: Readonly<{
   let lastObservedMessageSeq = 0;
   let promptTurn: PromptTurnState | null = null;
   let nativeReviewStartAttempted = false;
+  let onProviderTurnAccepted: ((input: Readonly<{ providerTurnId: string | null }>) => void) | null = null;
+  let pendingAcceptanceReject: ((error: Error) => void) | null = null;
   const assistantTextByLocalId = new Map<string, string>();
   const toolNameByCallId = new Map<string, string>();
 
@@ -232,6 +234,9 @@ export function createCodexAppServerExecutionRunBackend(args: Readonly<{
     onThinkingChange: (thinking) => {
       emit({ type: 'status', status: thinking ? 'running' : 'idle' });
     },
+    onProviderTurnAccepted: (input) => {
+      onProviderTurnAccepted?.(input);
+    },
     permissionHandler: args.permissionHandler ?? null,
     permissionMode: args.permissionMode,
   });
@@ -342,6 +347,64 @@ export function createCodexAppServerExecutionRunBackend(args: Readonly<{
       promptTurn = createPromptTurn(promptWork);
       void promptWork.catch(() => undefined);
     },
+    async sendPromptWithAcceptance(requestedSessionId: SessionId, prompt: string): Promise<AgentPromptAcceptance> {
+      if (pendingAcceptanceReject) {
+        throw new Error('Previous Codex prompt acceptance is still pending');
+      }
+      const activeSessionId = await ensureStarted(requestedSessionId);
+      if (activeSessionId !== requestedSessionId) {
+        sessionId = activeSessionId;
+      }
+      assistantTextByLocalId.clear();
+      let resolveAcceptance!: (value: AgentPromptAcceptance) => void;
+      let rejectAcceptance!: (error: Error) => void;
+      let settled = false;
+      const acceptance = new Promise<AgentPromptAcceptance>((resolve, reject) => {
+        resolveAcceptance = resolve;
+        rejectAcceptance = reject;
+      });
+      const settleAccept = (runId: string | null) => {
+        if (settled) return;
+        settled = true;
+        settleRejectRef();
+        resolveAcceptance({ accepted: true, runId, basis: 'provider_ack' });
+      };
+      const settleReject = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        settleRejectRef();
+        rejectAcceptance(error instanceof Error ? error : new Error(String(error)));
+      };
+      const previousCallback = onProviderTurnAccepted;
+      const settleRejectRef = () => {
+        if (pendingAcceptanceReject === settleReject) pendingAcceptanceReject = null;
+        if (onProviderTurnAccepted === handler) onProviderTurnAccepted = previousCallback;
+      };
+      const handler = (input: Readonly<{ providerTurnId: string | null }>) => {
+        previousCallback?.(input);
+        settleAccept(input.providerTurnId);
+      };
+      onProviderTurnAccepted = handler;
+      pendingAcceptanceReject = settleReject;
+      const promptWork = (async () => {
+        const reviewStartResult = await startNativeReviewIfAvailable();
+        if (reviewStartResult === 'started') {
+          settleAccept(null);
+          return;
+        }
+        await sendRuntimePrompt(prompt);
+      })();
+      promptTurn = createPromptTurn(promptWork);
+      void promptWork.catch((error) => {
+        settleReject(error);
+      });
+      try {
+        return await acceptance;
+      } finally {
+        if (onProviderTurnAccepted === handler) onProviderTurnAccepted = previousCallback;
+        if (pendingAcceptanceReject === settleReject) pendingAcceptanceReject = null;
+      }
+    },
     async sendSteerPrompt(_sessionId: SessionId, prompt: string): Promise<void> {
       await runtime.steerPrompt(prompt);
     },
@@ -374,6 +437,7 @@ export function createCodexAppServerExecutionRunBackend(args: Readonly<{
       await runtime.setSessionConfigOption(opaqueConfigId, value);
     },
     async cancel(_sessionId: SessionId): Promise<void> {
+      pendingAcceptanceReject?.(new Error('Codex prompt cancelled before provider acceptance'));
       await runtime.cancel();
     },
     onMessage(handler: AgentMessageHandler): void {

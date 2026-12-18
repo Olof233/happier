@@ -13,6 +13,7 @@ type PetSpriteDataProps = ViewProps & Readonly<{
 export type PetSpriteProps = Readonly<{
     frame: ResolvedPetAnimationFrame;
     spritesheetSource?: ImageProps['source'];
+    atlasHeight?: number;
     scale?: number;
     testID?: string;
     style?: StyleProp<ViewStyle>;
@@ -37,9 +38,14 @@ export function PetSprite(props: PetSpriteProps): React.ReactElement {
         importantForAccessibility: 'no-hide-descendants',
         style: props.style ? [rootStyle, props.style] : rootStyle,
     };
+    const atlasHeight = typeof props.atlasHeight === 'number'
+        && Number.isFinite(props.atlasHeight)
+        && props.atlasHeight >= PET_ATLAS_V1.height
+        ? props.atlasHeight
+        : PET_ATLAS_V1.height;
     const imageStyle = {
         width: PET_ATLAS_V1.width * scale,
-        height: PET_ATLAS_V1.height * scale,
+        height: atlasHeight * scale,
         backgroundColor: 'transparent',
         transform: [
             { translateX: -(props.frame.frame * props.frame.cellWidth * scale) },

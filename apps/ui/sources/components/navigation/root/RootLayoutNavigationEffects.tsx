@@ -1,5 +1,6 @@
 import { installDesktopDeepLinks } from '@/desktop/deepLinks/installDesktopDeepLinks';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { router, useGlobalSearchParams, usePathname, useSegments } from 'expo-router';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
@@ -93,7 +94,7 @@ export function RootLayoutNavigationEffects(): React.ReactElement | null {
     const isTerminalConnectRoute = segments.includes('terminal') && segments.includes('connect');
 
     React.useEffect(() => {
-        if (Platform.OS === 'web' && isTauriDesktop()) {
+        if (Platform.OS === 'web' && isTauriDesktop() && !isDesktopLocalMode()) {
             return installDesktopDeepLinks((href) => router.push(href));
         }
     }, []);
@@ -179,7 +180,7 @@ export function RootLayoutNavigationEffects(): React.ReactElement | null {
 
     const pendingTerminalHandledRef = React.useRef(false);
     useNotificationResponseRouting({
-        enabled: auth.isAuthenticated,
+        enabled: auth.isAuthenticated && !isDesktopLocalMode(),
         refreshAuth: auth.refreshFromActiveServer,
     });
 

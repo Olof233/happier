@@ -3,6 +3,8 @@ import * as React from 'react';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { t } from '@/text';
+import { DESKTOP_LOCAL_DEFAULT_CODEX_PET_ID } from '@/components/pets/source/desktopLocalPetSelection';
+import type { SelectedPetPackageSource } from '@/components/pets/source/resolveSelectedPetPackage';
 
 import type {
     DetectedDevicePetSelectorItem,
@@ -26,7 +28,10 @@ import type {
 } from './types';
 
 type UsePetSourceActionRowsParams = Readonly<{
-    applyLocalSettings: (patch: { petsSelectedPetOverride: PetSelectedPetOverride }) => void;
+    applyLocalSettings: (patch: {
+        petsSelectedPetOverride?: PetSelectedPetOverride;
+    }) => void;
+    selectedPetSource?: SelectedPetPackageSource | null;
     detectedPetRows: readonly DetectedPet[];
     importAccountPet: (pet: DetectedPet) => void | Promise<void>;
     importLocalPet: (pet: DetectedPet) => void | Promise<void>;
@@ -34,6 +39,7 @@ type UsePetSourceActionRowsParams = Readonly<{
     petsSelectedPetOverride: PetSelectedPetOverride;
     removeLocalPet: (pet: LocalDevicePetRow) => void | Promise<void>;
     syncEnabled: boolean;
+    localDesktop: boolean;
     targetMachineId: string;
     targetServerId: string;
 }>;
@@ -98,8 +104,8 @@ export function usePetSourceActionRows(params: UsePetSourceActionRowsParams): Re
     const localSelectorRows = React.useMemo(() => params.localPetRows.map((pet) => ({
         ...pet,
         selected:
-            params.petsSelectedPetOverride.kind === 'happierManagedLocal'
-            && params.petsSelectedPetOverride.sourceKey === pet.sourceKey,
+            params.selectedPetSource?.kind === 'happierManagedLocal'
+            && params.selectedPetSource.sourceKey === pet.sourceKey,
         sourceTestID: sourceRowTestId('local', pet.sourceKey),
         actions: renderLocalPetActions(pet),
         onPress: () => params.applyLocalSettings({
@@ -114,21 +120,39 @@ export function usePetSourceActionRows(params: UsePetSourceActionRowsParams): Re
         const daemonTarget = params.targetMachineId && params.targetServerId
             ? { machineId: params.targetMachineId, serverId: params.targetServerId }
             : null;
-        if (!daemonTarget) return [];
+        if (!params.localDesktop && !daemonTarget) return [];
         return params.detectedPetRows.map((pet) => ({
             sourceKey: pet.sourceKey,
             petId: pet.petId,
             displayName: pet.displayName,
+            selected: params.selectedPetSource?.kind === 'detectedCodexHome'
+                && params.selectedPetSource.sourceKey === pet.sourceKey,
             source: {
                 kind: pet.kind,
                 sourceKey: pet.sourceKey,
+                ...(pet.petId ? { petId: pet.petId } : {}),
+                ...(pet.displayName ? { displayName: pet.displayName } : {}),
                 mediaType: pet.mediaType,
                 digest: pet.digest,
-                daemonTarget,
+                ...(params.localDesktop
+                    ? { desktopLocal: true as const }
+                    : { daemonTarget: daemonTarget! }),
             },
             sourceTestID: detectedRowTestId(pet.sourceKey),
             previewTestID: `settings-pets-detected-preview-${sanitizeTestIdPart(pet.sourceKey)}`,
             actions: renderDetectedPetActions(pet),
+            ...(params.localDesktop && pet.kind === 'detectedCodexHome'
+                ? {
+                    onPress: () => params.applyLocalSettings({
+                        petsSelectedPetOverride: pet.petId === DESKTOP_LOCAL_DEFAULT_CODEX_PET_ID
+                            ? { kind: 'inherit' }
+                            : {
+                                kind: 'detectedCodexHome',
+                                sourceKey: pet.sourceKey,
+                            },
+                    }),
+                }
+                : {}),
         }));
     }, [params, renderDetectedPetActions]);
 

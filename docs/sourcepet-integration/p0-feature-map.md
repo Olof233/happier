@@ -1,6 +1,8 @@
 # SourcePet 合并 P0：功能对照表
 
-基线：SourcePet `87dafde`（0.5.7）与 Happier fork `6db54ade4`。证据来自 `tests/core`、`tests/desktop`、`docs/source-capabilities.md`、根 `docs/design/` 与两边实现代码。状态含义：
+> **OLD PLAN（历史 P0 记录，非当前计划或运行指南）**：本表是 2026-12-15 的 P0 功能对应关系初稿，其中“需扩展/需移植”等状态是当时计划，后续已由当前实现和 `docs/sourcepet-integration/p3-verification.md` 的日期证据覆盖。当前实现说明见 `docs/cli-architecture.md` 的 SourcePet local desktop companion 章节；本文件不指示从父目录构建、测试或运行。
+
+基线：SourcePet `87dafde`（0.5.7）与 Happier fork `6db54ade4`。证据来自历史父目录的 `tests/core`、`tests/desktop`、`docs/source-capabilities.md`、`docs/design/` 与两边实现代码（历史参考，不是当前命令入口）。状态含义：
 
 - **上游已有**：Happier 现有实现可直接承接，只做接入或验证。
 - **需扩展**：上游有同类所有者，需要增加 s0 能力或合并两套语义。

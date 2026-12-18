@@ -15,6 +15,7 @@ import {
 } from '@/utils/navigation/createSocialStackScreenOptions';
 import { ActivityBadgeRuntime } from '@/activity/badges/ActivityBadgeRuntime';
 import { ActivityLocalNotificationRuntime } from '@/activity/notifications/runtime/ActivityLocalNotificationRuntime';
+import { ExternalSourcesNotificationRuntime } from '@/activity/notifications/runtime/ExternalSourcesNotificationRuntime';
 import { PushNotificationPermissionPrimingRuntime } from '@/activity/notifications/permission/PushNotificationPermissionPrimingRuntime';
 import { DesktopTrayRuntime } from '@/desktop/tray/DesktopTrayRuntime';
 import { ReleaseNotesAutoShowMount } from '@/changelog/releaseNotes';
@@ -24,6 +25,8 @@ import { NavigatorSafeAreaBleed } from '@/components/navigation/safeArea/Horizon
 import { MobileBottomChromeHost } from '@/components/navigation/mobile/chrome/MobileBottomChromeHost';
 import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButton';
 import { DesktopPetOverlayRuntimeMount } from '@/components/pets/runtime/DesktopPetOverlayRuntimeMount';
+import { DesktopLocalChatOwnerRuntime } from '@/desktop/local/DesktopLocalChatOwnerRuntime';
+import { DesktopLocalPetRuntime } from '@/components/pets/runtime/DesktopLocalPetRuntime';
 import { PetAppShellCompanionMount } from '@/components/pets/runtime/PetAppShellCompanionMount';
 import { isDesktopPetOverlayWindowContext } from '@/components/pets/desktop/runtime/isDesktopPetOverlayWindowContext';
 import { SessionCockpitChromeRegistryProvider } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -36,6 +39,7 @@ import {
     resolveNewSessionRoutePresentation,
 } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { useSetting } from '@/sync/domains/state/storage';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 const DESKTOP_PET_OVERLAY_SCREEN_OPTIONS = { headerShown: false } as const;
 // Module-scope so the options callback hands the navigator the same object on every render.
@@ -109,6 +113,8 @@ function NewSessionKeyboardDismissHeaderTitle(): React.ReactElement {
 const LocalPetCompanionRuntimes = React.memo(function LocalPetCompanionRuntimes(): React.ReactElement {
     return (
         <>
+            <DesktopLocalChatOwnerRuntime />
+            <DesktopLocalPetRuntime />
             <DesktopPetOverlayRuntimeMount />
             <PetAppShellCompanionMount />
         </>
@@ -200,7 +206,8 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
         <SessionCockpitChromeRegistryProvider>
             <ActivityBadgeRuntime />
             <ActivityLocalNotificationRuntime />
-            <DesktopTrayRuntime />
+            <ExternalSourcesNotificationRuntime />
+            <DesktopTrayRuntime localMode={isDesktopLocalMode()} />
             <LocalPetCompanionRuntimes />
             {auth.isAuthenticated ? <AuthenticatedAppShellRuntimes /> : null}
             <NavigatorSafeAreaBleed>

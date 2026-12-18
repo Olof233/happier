@@ -43,3 +43,30 @@ describe('isPublicRouteForUnauthenticated', () => {
         expect(isPublicRouteForUnauthenticated(segments)).toBe(expected);
     });
 });
+
+
+describe('isPublicRouteForUnauthenticated desktop local workspace routes', () => {
+    it.each([
+        ['settings hub', ['(app)', 'settings']],
+        ['pets', ['(app)', 'settings', 'pets']],
+        ['external sources', ['(app)', 'settings', 'external-sources']],
+        ['notifications', ['(app)', 'settings', 'notifications']],
+        ['appearance', ['(app)', 'settings', 'appearance']],
+        ['appearance themes', ['(app)', 'settings', 'appearance', 'themes']],
+        ['language', ['(app)', 'settings', 'language']],
+    ])('allows local-mode %s', (_name, segments) => {
+        expect(isPublicRouteForUnauthenticated(segments, { desktopLocalMode: true })).toBe(true);
+    });
+
+    it('does not widen the local settings allowlist without desktop local mode', () => {
+        expect(isPublicRouteForUnauthenticated(['(app)', 'settings'], { desktopLocalMode: false })).toBe(false);
+        expect(isPublicRouteForUnauthenticated(['(app)', 'settings', 'notifications'], { desktopLocalMode: false })).toBe(false);
+        expect(isPublicRouteForUnauthenticated(['(app)', 'settings', 'appearance'], { desktopLocalMode: false })).toBe(false);
+    });
+
+    it('keeps account and server settings gated in desktop local mode', () => {
+        expect(isPublicRouteForUnauthenticated(['(app)', 'settings', 'account'], { desktopLocalMode: true })).toBe(false);
+        expect(isPublicRouteForUnauthenticated(['(app)', 'settings', 'machines'], { desktopLocalMode: true })).toBe(false);
+        expect(isPublicRouteForUnauthenticated(['(app)', 'session', '[id]'], { desktopLocalMode: true })).toBe(false);
+    });
+});

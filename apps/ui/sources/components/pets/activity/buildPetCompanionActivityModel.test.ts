@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildPetCompanionActivityModel } from './buildPetCompanionActivityModel';
 import type { PetCompanionActivitySession } from './petCompanionActivityTypes';
 import { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '@/sync/domains/session/attention/deriveSessionRuntimePresentationState';
@@ -254,6 +255,127 @@ describe('buildPetCompanionActivityModel', () => {
         expect(buildPetCompanionActivityModel({ sessions: [session], nowMs: 5_000 })).toMatchObject({
             state: 'idle',
             reason: 'idle',
+        });
+    });
+
+    it('derives managed source, native session, machine and provider turn identity for cross-source dedup', () => {
+        const session = createSession({
+            id: 'managed-codex-session',
+            metadata: {
+                flavor: 'codex',
+                machineId: 'machine-1',
+                codexSessionId: 'native-codex-1',
+            } as never,
+            thinking: true,
+            thinkingAt: 2_000,
+            latestTurnId: 'turn-canonical-1',
+            sessionTurns: {
+                v: 1,
+                sessionId: 'managed-codex-session',
+                latestTurnId: 'turn-canonical-1',
+                updatedAt: 2_000,
+                turns: [{
+                    turnId: 'turn-canonical-1',
+                    providerTurnId: 'provider-turn-1',
+                    status: 'in_progress',
+                    startedAt: 2_000,
+                    updatedAt: 2_000,
+                }],
+            },
+        });
+
+        const model = buildPetCompanionActivityModel({
+            sessions: [session],
+            nowMs: 3_000,
+            signalsBySessionId: {
+                [session.id]: {
+                    hasFailure: false,
+                    hasUnreadMessages: false,
+                    latestThinkingActivityAtMs: 2_000,
+                    latestMeaningfulActivityAtMs: 2_000,
+                    pendingMessageCount: 0,
+                },
+            },
+        });
+
+        expect(model.trayItems[0]).toMatchObject({
+            origin: 'managed',
+            status: 'running',
+            machineId: 'machine-1',
+            sourceId: 'codex',
+            sourceAdapter: 'codex',
+            nativeSessionId: 'native-codex-1',
+            runId: 'provider-turn-1',
+        });
+    });
+
+    it('falls back to the projected latest turn id when no turn projection is loaded', () => {
+        const session = createSession({
+            id: 'managed-claude-session',
+            metadata: {
+                flavor: 'claude',
+                machineId: 'machine-2',
+                claudeSessionId: 'native-claude-1',
+            } as never,
+            thinking: true,
+            thinkingAt: 2_000,
+            latestTurnId: 'provider-claude-turn-1',
+        });
+
+        const model = buildPetCompanionActivityModel({
+            sessions: [session],
+            nowMs: 3_000,
+        });
+
+        expect(model.trayItems[0]).toMatchObject({
+            origin: 'managed',
+            machineId: 'machine-2',
+            sourceId: 'claude-code',
+            sourceAdapter: 'claude-code',
+            nativeSessionId: 'native-claude-1',
+            runId: 'provider-claude-turn-1',
+        });
+    });
+
+    it('derives cross-source identity from the real session list renderable projection', () => {
+        const session = createSession({
+            id: 'managed-renderable-session',
+            metadata: {
+                flavor: 'codex',
+                machineId: 'machine-1',
+                codexSessionId: 'native-codex-renderable',
+            } as never,
+            thinking: true,
+            thinkingAt: 2_000,
+            latestTurnId: 'turn-canonical-1',
+            sessionTurns: {
+                v: 1,
+                sessionId: 'managed-renderable-session',
+                latestTurnId: 'turn-canonical-1',
+                updatedAt: 2_000,
+                turns: [{
+                    turnId: 'turn-canonical-1',
+                    providerTurnId: 'provider-turn-renderable',
+                    status: 'in_progress',
+                    startedAt: 2_000,
+                    updatedAt: 2_000,
+                }],
+            },
+        } as never);
+        const renderable = buildSessionListRenderableFromSession(session as never);
+        expect(renderable.metadata?.providerTurnId).toBe('provider-turn-renderable');
+
+        const model = buildPetCompanionActivityModel({
+            sessions: [renderable],
+            nowMs: 3_000,
+        });
+
+        expect(model.trayItems[0]).toMatchObject({
+            origin: 'managed',
+            machineId: 'machine-1',
+            sourceAdapter: 'codex',
+            nativeSessionId: 'native-codex-renderable',
+            runId: 'provider-turn-renderable',
         });
     });
 });

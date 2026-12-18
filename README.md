@@ -49,7 +49,7 @@
   <a href="https://happier.dev/agents">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/supported-agents-dark.png" />
-      <img width="550" src=".github/supported-agents-light.png" alt="Agents supported by Happier: Claude Code, Codex, OpenCode, Gemini CLI, Auggie, Qwen Code, Kimi, Kilo, Kiro, Devin, Pi, GitHub Copilot, Cursor, Grok, FX, Droid and Antigravity" />
+      <img width="550" src=".github/supported-agents-light.png" alt="Agents supported by Happier: Claude Code, Codex, OpenCode, Gemini CLI, Auggie, Qwen Code, Kimi, Kilo, Kiro, Devin, Pi, GitHub Copilot, Cursor, Grok, FX, Droid, Antigravity and goose" />
     </picture>
   </a>
 </p>
@@ -297,6 +297,24 @@ Either way, the session shows up everywhere at once: keep typing in the terminal
 - **End-to-end encryption.** Content is encrypted on your devices by default. [Security](#security)
 
 Step-by-step guides live at [guides.happier.dev](https://guides.happier.dev).
+
+## Local desktop companion (development)
+
+The desktop client can run a local companion (pet and optional desktop overlay, external-source tracking, and local chat) without an account, server, relay, or sign-in. Clean installs expose four source presets—Codex, Claude Code, Claude Cowork, and OpenCode—all disabled, and system notifications are off until explicitly enabled. Open companion settings from **Settings → Pets** and **Settings → External Sources**.
+
+### Connecting the four sources
+
+- **Codex / Claude Code**: preview and export Hook JSON, then manually review, merge, and install it in the host configuration. Exports never edit host configuration automatically.
+- **Claude Cowork**: export the Cowork plugin ZIP and install/enable it manually in Claude Desktop. The plugin embeds local paths; Cowork routing uses a version-pinned private entrypoint hint, not a stable identity or authorization contract.
+- **OpenCode**: export the v1 or v2 plugin ZIP and install/configure it manually. Plugins call `--bridge emit`; only native terminal evidence completes a turn, not idle or disconnect.
+
+Disabling a source in Happier only stops the companion from accepting/displaying its events; it does not uninstall host hooks or plugins—remove or disable those in the host. Re-export and reinstall after moving a device, helper/sidecar binary, home (`~/.happier` or `HAPPIER_HOME_DIR`), source root, or configured shared inbox.
+
+### Data, migration, and limits
+
+- Data lives under `~/.happier` (or `HAPPIER_HOME_DIR`): `external-sources/` (config, session status, inbox, backups, migration state), `local-chat/` (persisted local chat messages and provider config), and `pets/imports/` (managed pet copies). External Hooks/plugins store status metadata only; local chat persists message text. Providers own execution, authentication, permissions, and model/account configuration; Happier does not start a provider CLI or call a model before an explicit send.
+- Legacy SourcePet Desktop data (`~/Library/Application Support/SourcePet Desktop` on macOS, `%APPDATA%/SourcePet Desktop` on Windows, `$XDG_CONFIG_HOME/SourcePet Desktop` or `~/.config/SourcePet Desktop` on Linux) is only a read-only import source selected manually after preview, and source files/assets stay unchanged. Rollback is unchanged-only three-way: later edits are preserved, conflicts are rejected atomically with no partial writes, and older binaries are not guaranteed to read newer data.
+- Stopping tracking or hiding the pet/window does not cancel the provider task; `completed` means the turn ended, not that the goal succeeded. Validation uses isolated synthetic/hidden tests, not real accounts/models/hosts, real OS notifications, Windows real machines, physical multi-monitor, or release artifacts. See [CLI architecture](docs/cli-architecture.md) and [P3 verification](docs/sourcepet-integration/p3-verification.md).
 
 ## How Happier works
 

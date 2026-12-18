@@ -1,5 +1,7 @@
 # SourcePet 合并 P0：账户、功能开关、设备覆盖与离线/登出边界
 
+> **OLD PLAN（历史 P0 记录，非当前计划或运行指南）**：本文件是 2026-12-15 对当时上游 Happier `6db54ade4` 与旧 SourcePet 的边界核对；“当前机制/合并目标”描述的是历史起点，后续本机无账号侧车、本地桌宠/外部来源实现已在本仓库内完成（见 `docs/cli-architecture.md` 与 `docs/sourcepet-integration/p3-verification.md`）。不得从父目录构建、测试或运行，也不把外层 SourcePet 当作目标运行时。
+
 核对日期：2026-12-15。基于 Happier fork `6db54ade4` 与 SourcePet `87dafde` 的实现与测试阅读，未修改登录凭据或读取真实账户数据。
 
 ## 1. Happier 当前机制（证据）

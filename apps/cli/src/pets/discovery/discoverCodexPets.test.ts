@@ -137,4 +137,42 @@ describe('discoverCodexPets', () => {
     expect(validationCallCount).toBe(1);
     expect(capturedSignal.current?.aborted).toBe(true);
   });
+
+  it('discovers unmodified SourcePet v2 jinzhen and jinzhen-v1 packages with exact ids and 2288 atlases', async () => {
+    const root = tempRoot();
+    const petsPath = join(root, 'codex-home', 'pets');
+    const writeLegacy = async (folder: string, id: string) => {
+      const packagePath = join(petsPath, folder);
+      await mkdir(packagePath, { recursive: true });
+      await writeFile(join(packagePath, 'pet.json'), JSON.stringify({
+        id,
+        displayName: id,
+        description: `${id} legacy`,
+        spriteVersionNumber: 2,
+        spritesheetPath: 'spritesheet.png',
+      }));
+      await writeFile(join(packagePath, 'spritesheet.png'), pngHeader(1536, 2288));
+    };
+    await writeLegacy('jinzhen', 'jinzhen');
+    await writeLegacy('jinzhen-v1', 'jinzhen-v1');
+
+    const mod = await loadDiscoverModule();
+    const result = await mod.discoverCodexPets({
+      roots: [{
+        kind: 'detectedCodexHome',
+        homeKind: 'user',
+        homePath: join(root, 'codex-home'),
+        petsPath,
+      }],
+      maxPetsPerRoot: 10,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.pets.map((pet: { petId: string }) => pet.petId).sort()).toEqual(['jinzhen', 'jinzhen-v1']);
+    expect(new Set(result.pets.map((pet: { sourceKey: string }) => pet.sourceKey)).size).toBe(2);
+    for (const pet of result.pets) {
+      expect(pet.manifest.spritesheetPath).toBe('spritesheet.png');
+      expect(pet.sourceKey).toMatch(/^pet:[0-9a-f]+$/);
+    }
+  });
 });

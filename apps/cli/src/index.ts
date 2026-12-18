@@ -25,6 +25,12 @@ import { applyStackSessionPriority } from '@/utils/process/applyStackSessionPrio
 import { fail } from '@happier-dev/cli-common/output';
 
 async function main() {
+  const bridgeArgv = process.argv.slice(2);
+  if (bridgeArgv[0] === '--bridge') {
+    const { runExternalSourcesBridgeFromArgv } = await import('@/externalSources/bridgeEntry');
+    await runExternalSourcesBridgeFromArgv(bridgeArgv);
+    return;
+  }
   applyStackSessionPriority();
   // Best-effort Windows console hardening for Unicode output (workaround for upstream reports of mojibake when
   // launching via npm-generated wrappers). Opt-out via HAPPIER_WINDOWS_UTF8_CODEPAGE=0.

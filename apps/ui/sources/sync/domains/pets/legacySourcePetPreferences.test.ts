@@ -12,6 +12,7 @@ import {
     mapLegacyThemePreference,
     resolveLegacyPetWidthPxToCompanionSizeScale,
     resolveLegacyPetWidthPxToCompanionSizeScalePercent,
+    resolveLegacyPetWidthPxToCompanionWidthPx,
 } from './legacySourcePetPreferences';
 
 describe('legacySourcePetPreferences', () => {
@@ -27,6 +28,16 @@ describe('legacySourcePetPreferences', () => {
             normalizePetCompanionSizeScale(LEGACY_S0_PET_WIDTH_DEFAULT_PX / 92),
         );
         expect(resolveLegacyPetWidthPxToCompanionSizeScale(Number.NaN)).toBe(1.2);
+    });
+
+    it('preserves SourcePet actual pixel width without clipping large 224px values', () => {
+        expect(resolveLegacyPetWidthPxToCompanionWidthPx(80)).toBe(80);
+        expect(resolveLegacyPetWidthPxToCompanionWidthPx(112)).toBe(112);
+        expect(resolveLegacyPetWidthPxToCompanionWidthPx(144)).toBe(144);
+        expect(resolveLegacyPetWidthPxToCompanionWidthPx(224)).toBe(224);
+        expect(resolveLegacyPetWidthPxToCompanionWidthPx(9999)).toBe(224);
+        expect(resolveLegacyPetWidthPxToCompanionWidthPx(-5)).toBe(80);
+        expect(resolveLegacyPetWidthPxToCompanionWidthPx(Number.NaN)).toBe(112);
     });
 
     it('maps all SourcePet animation speed keys including completed to Happier review', () => {
@@ -76,6 +87,7 @@ describe('legacySourcePetPreferences', () => {
             animationSpeeds: { idle: 2, completed: 0.5 },
             petDirectory: '/legacy/pet',
         })).toEqual({
+            petsCompanionWidthPx: 140,
             petsCompanionSizeScale: 1.5,
             desktopPetOverlayCapsuleOpacity: 0.4,
             themePreference: 'dark',
@@ -110,7 +122,10 @@ describe('legacySourcePetPreferences', () => {
         });
         expect(mapLegacyOverlayPosition({ x: 'bad', y: 10, workArea })).toBeNull();
         expect(mapLegacyOverlayPosition({ x: 1, y: 2, workArea: { x: 0, y: 0, width: 0, height: 1 } })).toBeNull();
-        expect(mapLegacyOverlayPosition({ x: -99999, y: 99999, workArea }).offset.x).toBe(-4096);
+        const clamped = mapLegacyOverlayPosition({ x: -99999, y: 99999, workArea });
+        expect(clamped).not.toBeNull();
+        if (!clamped) throw new Error('expected clamped overlay position');
+        expect(clamped.offset.x).toBe(-4096);
     });
 
     it('includes migrated overlay position only when a work area is supplied', () => {

@@ -4,6 +4,7 @@ export const AGENT_INPUT_CONTROL_REGISTRY = [
     { id: 'engine', line: 'primary' },
     { id: 'mode', line: 'primary' },
     { id: 'goal', line: 'primary' },
+    { id: 'handoffNotes', line: 'primary' },
     { id: 'permission', line: 'primary' },
     { id: 'actionMenu', line: 'primary' },
     { id: 'profile', line: 'primary' },

@@ -25,6 +25,8 @@ export interface OpenCodeBackendOptions extends AgentFactoryOptions {
   permissionHandler?: AcpPermissionHandler;
   /** Optional Happier permission mode (applied to provider-native permissions). */
   permissionMode?: PermissionMode;
+  /** Keep provider-native permission configuration instead of applying a Happier mode. */
+  nativePermissions?: boolean;
 }
 
 export function createOpenCodeBackend(options: OpenCodeBackendOptions): AgentBackend {
@@ -34,7 +36,7 @@ export function createOpenCodeBackend(options: OpenCodeBackendOptions): AgentBac
     ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
     // Isolation/runner env should override the parent environment.
     ...options.env,
-    ...buildOpenCodeFamilyPermissionEnv(options.permissionMode),
+    ...(options.nativePermissions ? {} : buildOpenCodeFamilyPermissionEnv(options.permissionMode)),
     // Keep output clean; ACP must own stdout.
     NODE_ENV: 'production',
     DEBUG: '',

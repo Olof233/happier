@@ -10,7 +10,7 @@ import {
 
 import { createPetSourceKey } from '../discovery/createPetSourceKey';
 import { validatePetManifestBytes } from '../validation/validatePetManifest';
-import { validatePetPackage } from '../validation/validatePetPackage';
+import { validatePetPackageWithLegacySourcePet } from '../validation/validatePetPackageWithLegacySourcePet';
 import { validatePetAtlasBytes } from '../validation/validatePetAtlas';
 import { inspectLocalPetDirectory } from './importLocalPetDirectory';
 
@@ -22,6 +22,7 @@ export type PetAssetReadResult =
     data: string;
     sizeBytes: number;
     digest: string;
+    atlasHeight?: number;
   }>
   | Readonly<{
     ok: false;
@@ -74,10 +75,11 @@ export async function readPetAsset(input: Readonly<{
       data: inspected.spritesheetBytes.toString('base64'),
       sizeBytes: inspected.spritesheetBytes.byteLength,
       digest: inspected.digest,
+      atlasHeight: 1872,
     };
   }
 
-  const validation = await validatePetPackage({ packagePath: input.source.packagePath });
+  const validation = await validatePetPackageWithLegacySourcePet({ packagePath: input.source.packagePath });
   if (!validation.ok) {
     return { ok: false, errorCode: 'validation_failed', error: 'Pet package validation failed.' };
   }
@@ -85,7 +87,9 @@ export async function readPetAsset(input: Readonly<{
     return { ok: false, errorCode: 'unsupported_source', error: 'Pet source key is not recognized for this package.' };
   }
 
-  const maxBytes = input.maxBytes ?? PET_PACKAGE_LIMITS_V1.maxCanonicalSpritesheetBytes;
+  const isLegacySourcePet = validation.atlasHeight !== 1872;
+  const maxBytes = input.maxBytes
+    ?? (isLegacySourcePet ? PET_PACKAGE_LIMITS_V1.maxPreCanonicalImportBytes : PET_PACKAGE_LIMITS_V1.maxCanonicalSpritesheetBytes);
   const assetStats = await stat(validation.spritesheetPath).catch(() => null);
   if (!assetStats?.isFile()) {
     return { ok: false, errorCode: 'not_found', error: 'Pet asset not found.' };
@@ -100,13 +104,24 @@ export async function readPetAsset(input: Readonly<{
     return { ok: false, errorCode: 'validation_failed', error: 'Pet package validation failed.' };
   }
   const manifest = validatePetManifestBytes(manifestBytes);
-  if (!manifest.ok || manifest.manifest.spritesheetPath !== validation.manifest.spritesheetPath) {
+  if (isLegacySourcePet) {
+    if (manifest.ok) {
+      return { ok: false, errorCode: 'validation_failed', error: 'Pet package validation failed.' };
+    }
+  } else if (!manifest.ok || manifest.manifest.spritesheetPath !== validation.manifest.spritesheetPath) {
     return { ok: false, errorCode: 'validation_failed', error: 'Pet package validation failed.' };
   }
-  const atlas = await validatePetAtlasBytes({
-    bytes,
-    filename: basename(validation.spritesheetPath),
-  });
+  const atlas = isLegacySourcePet
+    ? {
+      ok: true as const,
+      mediaType: validation.mediaType,
+      width: validation.width,
+      height: validation.height,
+    }
+    : await validatePetAtlasBytes({
+      bytes,
+      filename: basename(validation.spritesheetPath),
+    });
   if (!atlas.ok) {
     return { ok: false, errorCode: 'validation_failed', error: 'Pet package validation failed.' };
   }
@@ -121,5 +136,6 @@ export async function readPetAsset(input: Readonly<{
     data: bytes.toString('base64'),
     sizeBytes: bytes.byteLength,
     digest,
+    atlasHeight: validation.atlasHeight,
   };
 }

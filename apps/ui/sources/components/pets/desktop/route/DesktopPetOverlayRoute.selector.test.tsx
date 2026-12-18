@@ -38,6 +38,7 @@ const localSettingsState = vi.hoisted(() => ({
         petsEnabledOverride: 'inherit',
         petsSelectedPetOverride: { kind: 'inherit' },
         petsCompanionSizeScale: 1,
+        petsCompanionWidthPx: 92,
     },
 } as {
     current: {
@@ -47,6 +48,9 @@ const localSettingsState = vi.hoisted(() => ({
             | { kind: 'detectedCodexHome'; sourceKey: string }
             | { kind: 'happierManagedLocal'; sourceKey: string };
         petsCompanionSizeScale: number;
+        petsCompanionWidthPx?: number;
+        desktopPetOverlayCapsuleOpacity?: number;
+        themePreference?: 'light' | 'dark' | 'adaptive';
         petsDismissedCompanionTrayItemKeys?: string[];
     };
 }));
@@ -88,6 +92,9 @@ const applyDesktopPetOverlayDragDeltaMock = vi.hoisted(() => vi.fn());
 const releaseDesktopPetOverlayDragVelocityMock = vi.hoisted(() => vi.fn());
 const endDesktopPetOverlayDragSessionMock = vi.hoisted(() => vi.fn());
 const showMainWindowFromDesktopPetOverlayMock = vi.hoisted(() => vi.fn());
+const requestDesktopPetOverlayTrayActionMock = vi.hoisted(() => vi.fn(async () => undefined));
+const requestDesktopPetOverlayHideMock = vi.hoisted(() => vi.fn(async () => undefined));
+const requestDesktopPetOverlayQuitMock = vi.hoisted(() => vi.fn(async () => undefined));
 const syncDesktopPetOverlayElementMetricsMock = vi.hoisted(() => vi.fn());
 const getDesktopPetOverlayWindowStateMock = vi.hoisted(() => vi.fn(async () => null));
 const listenDesktopPetOverlayWindowStateMock = vi.hoisted(() =>
@@ -186,6 +193,9 @@ vi.mock('@/components/pets/desktop/bridge/desktopPetOverlayBridge', async (impor
         releaseDesktopPetOverlayDragVelocity: releaseDesktopPetOverlayDragVelocityMock,
         endDesktopPetOverlayDragSession: endDesktopPetOverlayDragSessionMock,
         showMainWindowFromDesktopPetOverlay: showMainWindowFromDesktopPetOverlayMock,
+        requestDesktopPetOverlayTrayAction: requestDesktopPetOverlayTrayActionMock,
+        requestDesktopPetOverlayHide: requestDesktopPetOverlayHideMock,
+        requestDesktopPetOverlayQuit: requestDesktopPetOverlayQuitMock,
         syncDesktopPetOverlayElementMetrics: syncDesktopPetOverlayElementMetricsMock,
         getDesktopPetOverlayWindowState: getDesktopPetOverlayWindowStateMock,
         listenDesktopPetOverlayWindowState: listenDesktopPetOverlayWindowStateMock,
@@ -381,6 +391,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
             petsEnabledOverride: 'inherit',
             petsSelectedPetOverride: { kind: 'inherit' },
             petsCompanionSizeScale: 1,
+            petsCompanionWidthPx: 92,
         };
         featureDecisionState.companion = { state: 'enabled' };
         featureDecisionState.sync = { state: 'enabled' };
@@ -395,6 +406,11 @@ describe('DesktopPetOverlayRoute selectors', () => {
         releaseDesktopPetOverlayDragVelocityMock.mockReset();
         endDesktopPetOverlayDragSessionMock.mockReset();
         showMainWindowFromDesktopPetOverlayMock.mockReset();
+        requestDesktopPetOverlayTrayActionMock.mockReset();
+        requestDesktopPetOverlayHideMock.mockReset();
+        requestDesktopPetOverlayHideMock.mockResolvedValue(undefined);
+        requestDesktopPetOverlayQuitMock.mockReset();
+        requestDesktopPetOverlayQuitMock.mockResolvedValue(undefined);
         syncDesktopPetOverlayElementMetricsMock.mockReset();
         getDesktopPetOverlayWindowStateMock.mockReset();
         getDesktopPetOverlayWindowStateMock.mockResolvedValue(null);
@@ -470,6 +486,43 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-native')).not.toBeNull();
     });
 
+    it('applies the native synced desktop pet width without waiting for a restart', async () => {
+        let windowStateHandler: ((payload: TestDesktopPetOverlayWindowStatePayload & { desktopPetWidthPx?: number }) => void) | null = null;
+        listenDesktopPetOverlayWindowStateMock.mockImplementation(async (handler) => {
+            windowStateHandler = handler as typeof windowStateHandler;
+            return () => {};
+        });
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+        const screen = await renderScreen(<DesktopPetOverlayRoute activitySource="native" />);
+        await flushHookEffects();
+
+        await act(async () => {
+            windowStateHandler?.({
+                visible: true,
+                inputLocked: false,
+                monitorId: null,
+                logicalPosition: { x: 100, y: 200 },
+                logicalSize: { width: 248, height: 267 },
+                scaleFactor: 2,
+                lastPlacementRecoveryCode: null,
+                desktopPetWidthPx: 224,
+                activity: {
+                    state: 'idle',
+                    reason: 'idle',
+                    sessionId: null,
+                    trayItems: [],
+                },
+            });
+        });
+
+        const spriteStyle = StyleSheet.flatten(screen.findByTestId('desktop-pet-overlay-sprite')?.props.style);
+        const stateStyle = StyleSheet.flatten(screen.findByTestId('pet-companion-state')?.props.style);
+        expect(spriteStyle?.width).toBeCloseTo(224, 4);
+        expect(spriteStyle?.height).toBeCloseTo(224 * 208 / 192, 4);
+        expect(stateStyle?.width).toBeCloseTo(224, 4);
+        expect(stateStyle?.height).toBeCloseTo(224 * 208 / 192, 4);
+    });
+
     it('keeps rendering the pet when the native window-state event bridge is not ready yet', async () => {
         listenDesktopPetOverlayWindowStateMock.mockRejectedValueOnce(new Error('event-bridge-not-ready'));
         const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
@@ -505,10 +558,11 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(stateStyle?.height).toBeCloseTo(99.6666666667, 4);
     });
 
-    it('applies the local companion size scale to desktop overlay sprite bounds', async () => {
+    it('keeps legacy scale preferences compatible when no pixel width was stored', async () => {
         localSettingsState.current = {
             ...localSettingsState.current,
             petsCompanionSizeScale: 1.5,
+            petsCompanionWidthPx: undefined,
         };
         const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
 
@@ -520,6 +574,42 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(spriteStyle?.height).toBeCloseTo(149.5, 4);
         expect(stateStyle?.width).toBeCloseTo(138, 4);
         expect(stateStyle?.height).toBeCloseTo(149.5, 4);
+    });
+
+    it('renders the actual 80-224px desktop pet width and matching root bounds', async () => {
+        localSettingsState.current = {
+            ...localSettingsState.current,
+            petsCompanionWidthPx: 224,
+            petsCompanionSizeScale: 1.5,
+        };
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+
+        const screen = await renderScreen(<DesktopPetOverlayRoute />);
+        const stateStyle = StyleSheet.flatten(screen.findByTestId('pet-companion-state')?.props.style);
+        const spriteStyle = StyleSheet.flatten(screen.findByTestId('desktop-pet-overlay-sprite')?.props.style);
+        const rootStyle = StyleSheet.flatten(screen.findByTestId('desktop-pet-overlay-root')?.props.style);
+
+        expect(spriteStyle?.width).toBeCloseTo(224, 4);
+        expect(spriteStyle?.height).toBeCloseTo(224 * 208 / 192, 4);
+        expect(stateStyle?.width).toBeCloseTo(224, 4);
+        expect(stateStyle?.height).toBeCloseTo(224 * 208 / 192, 4);
+        expect(rootStyle?.width).toBeCloseTo(224, 4);
+        expect(rootStyle?.height).toBeCloseTo(224 * 208 / 192, 4);
+
+        localSettingsState.current = {
+            ...localSettingsState.current,
+            petsCompanionWidthPx: 80,
+        };
+        await screen.update(<DesktopPetOverlayRoute />);
+        const minStateStyle = StyleSheet.flatten(screen.findByTestId('pet-companion-state')?.props.style);
+        const minSpriteStyle = StyleSheet.flatten(screen.findByTestId('desktop-pet-overlay-sprite')?.props.style);
+        const minRootStyle = StyleSheet.flatten(screen.findByTestId('desktop-pet-overlay-root')?.props.style);
+        expect(minSpriteStyle?.width).toBeCloseTo(80, 4);
+        expect(minSpriteStyle?.height).toBeCloseTo(80 * 208 / 192, 4);
+        expect(minStateStyle?.width).toBeCloseTo(80, 4);
+        expect(minStateStyle?.height).toBeCloseTo(80 * 208 / 192, 4);
+        expect(minRootStyle?.width).toBeCloseTo(80, 4);
+        expect(minRootStyle?.height).toBeCloseTo(80 * 208 / 192, 4);
     });
 
     it('keeps the desktop overlay idle frame still between ambient actions', async () => {
@@ -555,7 +645,8 @@ describe('DesktopPetOverlayRoute selectors', () => {
 
         expect(screen.findByTestId('pet-companion-state')?.props['data-pet-state']).toBe('jumping');
         expect(screen.findByTestId('desktop-pet-overlay-sprite')?.props['data-pet-state']).toBe('jumping');
-        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledTimes(1);
+        expect(showMainWindowFromDesktopPetOverlayMock).not.toHaveBeenCalled();
+        expect(screen.findByTestId('desktop-pet-overlay-tray')).toBeNull();
 
         await act(async () => {
             vi.advanceTimersByTime(980);
@@ -625,10 +716,14 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(item?.props.accessibilityRole).toBe('button');
         expect(item?.props.accessibilityLabel).toEqual(expect.any(String));
         expect(item?.props['data-pet-no-drag']).toBe('true');
-        expect(item?.props.dataSet).toEqual({
+        expect(item?.props.dataSet).toEqual(expect.objectContaining({
             petNoDrag: 'true',
             petTraySessionId: 'session-waiting',
-        });
+            petTrayItemKey: expect.any(String),
+            petTrayOrigin: 'managed',
+            petAttention: 'waiting',
+        }));
+        expect(item?.props['data-pet-tray-item-key']).toEqual(expect.any(String));
         expect(status).not.toBeNull();
     });
 
@@ -718,7 +813,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(replyRow?.props.accessibilityElementsHidden).toBe(true);
     });
 
-    it('keeps every activity bubble mounted inside the scrollable tray while preserving the full badge count', async () => {
+    it('stacks multiple tasks first, expands to the scrollable tray and preserves the full badge count', async () => {
         sessionsState.current = [
             createSessionFixture({ id: 'session-first', active: true, pendingCount: 1, updatedAt: 30 }),
             createSessionFixture({ id: 'session-second', active: true, pendingCount: 1, updatedAt: 20 }),
@@ -728,16 +823,276 @@ describe('DesktopPetOverlayRoute selectors', () => {
 
         const screen = await renderScreen(<DesktopPetOverlayRoute />);
 
+        const tray = screen.findByTestId('desktop-pet-overlay-tray');
+        expect(tray?.props['data-pet-tray-stacked']).toBe('true');
+        expect(tray?.props['data-pet-tray-expanded']).toBe('false');
+        expect(screen.findByTestId('desktop-pet-overlay-tray-stack')).not.toBeNull();
+        expect(screen.findByTestId('desktop-pet-overlay-tray-scroll')).toBeNull();
+        expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-first')).not.toBeNull();
+        expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-second')).toBeNull();
+        expect(screen.findByTestId('desktop-pet-overlay-tray-stack-back-1')).not.toBeNull();
+        expect(screen.findByTestId('desktop-pet-overlay-tray-stack-back-2')).not.toBeNull();
+        expect(requestDesktopPetOverlayTrayActionMock).not.toHaveBeenCalled();
+
+        const front = screen.findByTestId('desktop-pet-overlay-tray-item-session-first');
+        expect(front?.props.accessibilityLabel).toEqual(expect.stringContaining('3'));
+        await act(async () => {
+            invokeTestInstanceHandler(front, 'onPress');
+        });
+        await flushHookEffects();
+
+        expect(requestDesktopPetOverlayTrayActionMock).not.toHaveBeenCalled();
+        expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('true');
+        expect(screen.findByTestId('desktop-pet-overlay-tray-scroll')).not.toBeNull();
         expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-first')).not.toBeNull();
         expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-second')).not.toBeNull();
         expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-third')).not.toBeNull();
-        expect(screen.findByTestId('desktop-pet-overlay-tray-scroll')).not.toBeNull();
 
         await act(async () => {
             invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-context-toggle'), 'onPress');
         });
 
         expect(screen.findByTestId('desktop-pet-overlay-context-toggle')?.props['data-pet-tray-count']).toBe('3');
+    });
+
+    it('collapses an expanded multi-task stack with Escape or a mascot click without hiding or swallowing other tasks', async () => {
+        sessionsState.current = [
+            createSessionFixture({ id: 'session-stack-first', active: true, pendingCount: 1, updatedAt: 30 }),
+            createSessionFixture({ id: 'session-stack-second', active: true, pendingCount: 1, updatedAt: 20 }),
+        ];
+        const listeners = new Map<string, (event: any) => void>();
+        vi.stubGlobal('document', {
+            addEventListener: (type: string, listener: (event: any) => void) => {
+                listeners.set(type, listener);
+            },
+            removeEventListener: (type: string, listener: (event: any) => void) => {
+                if (listeners.get(type) === listener) listeners.delete(type);
+            },
+        });
+        try {
+            const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+            const screen = await renderScreen(<DesktopPetOverlayRoute />);
+
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-tray-item-session-stack-first'), 'onPress');
+            });
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('true');
+
+            await act(async () => {
+                listeners.get('keydown')?.({ key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() });
+            });
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-open']).toBe('true');
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('false');
+            expect(screen.findByTestId('desktop-pet-overlay-tray-stack')).not.toBeNull();
+            expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-stack-first')).not.toBeNull();
+
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-hitbox'), 'onPress', {
+                    preventDefault: vi.fn(),
+                    stopPropagation: vi.fn(),
+                });
+            });
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('true');
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-hitbox'), 'onPress', {
+                    preventDefault: vi.fn(),
+                    stopPropagation: vi.fn(),
+                });
+            });
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('false');
+            expect(showMainWindowFromDesktopPetOverlayMock).not.toHaveBeenCalled();
+
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-tray-item-session-stack-first'), 'onPress');
+            });
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('true');
+
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-hitbox'), 'onPress', {
+                    preventDefault: vi.fn(),
+                    stopPropagation: vi.fn(),
+                });
+            });
+            expect(showMainWindowFromDesktopPetOverlayMock).not.toHaveBeenCalled();
+            expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('false');
+            expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-stack-first')).not.toBeNull();
+            expect(screen.findByTestId('desktop-pet-overlay-tray-stack-back-1')).not.toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('opens a selected task from an expanded stack through the existing main-window path only', async () => {
+        sessionsState.current = [
+            createSessionFixture({ id: 'session-select-first', active: true, pendingCount: 1, updatedAt: 30 }),
+            createSessionFixture({ id: 'session-select-second', active: true, pendingCount: 1, updatedAt: 20 }),
+        ];
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+        const screen = await renderScreen(<DesktopPetOverlayRoute />);
+
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-tray-item-session-select-first'), 'onPress');
+        });
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-tray-item-session-select-second'), 'onPress');
+        });
+
+        expect(requestDesktopPetOverlayTrayActionMock).toHaveBeenCalledTimes(1);
+        expect(requestDesktopPetOverlayTrayActionMock).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: 'session-select-second',
+            origin: 'managed',
+        }));
+        expect(showMainWindowFromDesktopPetOverlayMock).not.toHaveBeenCalled();
+        expect(executePetOverlayActionMock).not.toHaveBeenCalledWith(
+            'session.open',
+            expect.anything(),
+            expect.anything(),
+        );
+    });
+
+    it('keeps an expanded multi-task tray at its scroll position and completes the original action after theme or data refresh', async () => {
+        sessionsState.current = Array.from({ length: 12 }, (_, index) => createSessionFixture({
+            id: `session-scroll-${index}`,
+            active: true,
+            pendingCount: 1,
+            updatedAt: 1_000 - index,
+        }));
+        localSettingsState.current = {
+            ...localSettingsState.current,
+            petsCompanionSizeScale: 1,
+            desktopPetOverlayCapsuleOpacity: 0.65,
+            themePreference: 'light',
+        };
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+        const screen = await renderScreen(<DesktopPetOverlayRoute />);
+
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('desktop-pet-overlay-tray-item-session-scroll-0'), 'onPress');
+        });
+        await flushHookEffects();
+        expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('true');
+        expect(screen.findByTestId('desktop-pet-overlay-tray-scroll')).not.toBeNull();
+        expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-scroll-11')).not.toBeNull();
+
+        // Simulate a mid-list scroll event, then a theme switch and an activity refresh.
+        const scroll = screen.findByTestId('desktop-pet-overlay-tray-scroll');
+        await act(async () => {
+            scroll?.props.onScroll?.({
+                nativeEvent: {
+                    contentOffset: { x: 0, y: 132 },
+                    contentSize: { width: 276, height: 440 },
+                    layoutMeasurement: { width: 276, height: 232 },
+                },
+            });
+        });
+        localSettingsState.current = {
+            ...localSettingsState.current,
+            themePreference: 'dark',
+            desktopPetOverlayCapsuleOpacity: 0.3,
+        };
+        sessionsState.current = sessionsState.current.map((session, index) => ({
+            ...session,
+            updatedAt: (session.updatedAt ?? 0) + 50,
+            pendingCount: index === 6 ? 2 : (session.pendingCount ?? 1),
+        }));
+        await screen.update(<DesktopPetOverlayRoute />);
+        await flushHookEffects();
+
+        expect(screen.findByTestId('desktop-pet-overlay-tray')?.props['data-pet-tray-expanded']).toBe('true');
+        expect(screen.findByTestId('desktop-pet-overlay-tray-stack')).toBeNull();
+        expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-scroll-11')).not.toBeNull();
+
+        const target = screen.findByTestId('desktop-pet-overlay-tray-item-session-scroll-6');
+        await act(async () => {
+            invokeTestInstanceHandler(target, 'onPress');
+        });
+        expect(requestDesktopPetOverlayTrayActionMock).toHaveBeenCalledTimes(1);
+        expect(requestDesktopPetOverlayTrayActionMock).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: 'session-scroll-6',
+        }));
+    });
+
+    it('keeps same session ids from different sources and machines as separate stack cards and quick-reply targets', async () => {
+        const { resolvePetCompanionTrayItemIdentity } = await import('@/components/pets/activity');
+        const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
+        const item = (overrides: Record<string, unknown>) => ({
+            id: 'same',
+            dismissKey: 'same',
+            sessionId: 'shared-session',
+            status: 'waiting' as const,
+            priority: 0,
+            title: 'Synthetic task',
+            subtitle: null,
+            activityAtMs: 100,
+            expiresAtMs: null,
+            actions: { open: true, dismiss: true, quickReply: true },
+            origin: 'managed' as const,
+            machineId: 'machine-a',
+            sourceId: 'source-a',
+            sourceAdapter: 'codex',
+            nativeSessionId: 'shared-session',
+            runId: 'run-a',
+            ...overrides,
+        });
+        const first = item({});
+        const second = item({
+            machineId: 'machine-b',
+            sourceId: 'source-b',
+            sourceAdapter: 'claude-code',
+            runId: 'run-b',
+            title: 'Other source task',
+        });
+        const firstKey = resolvePetCompanionTrayItemIdentity(first);
+        const secondKey = resolvePetCompanionTrayItemIdentity(second);
+        expect(firstKey).not.toBe(secondKey);
+        const safeFirst = `shared-session-${toTestIdSafeValue(firstKey)}`;
+        const safeSecond = `shared-session-${toTestIdSafeValue(secondKey)}`;
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+        const screen = await renderScreen(
+            <DesktopPetOverlayRoute
+                activityModel={{
+                    state: 'waiting',
+                    reason: 'waiting',
+                    sessionId: 'shared-session',
+                    trayItems: [first, second],
+                }}
+            />,
+        );
+
+        const front = screen.root.findAll((node) => (
+            node.props?.['data-pet-tray-expand'] === 'true'
+            && typeof node.props?.onPress === 'function'
+        ))[0];
+        expect(front).not.toBeNull();
+        expect(front?.props['data-pet-tray-item-key']).toBe(firstKey);
+        expect(front?.props['data-pet-source-id']).toBe('source-a');
+        await act(async () => {
+            invokeTestInstanceHandler(front, 'onPress');
+        });
+
+        const firstCard = screen.findByTestId(`desktop-pet-overlay-tray-item-${safeFirst}`);
+        const secondCard = screen.findByTestId(`desktop-pet-overlay-tray-item-${safeSecond}`);
+        expect(firstCard).not.toBeNull();
+        expect(secondCard).not.toBeNull();
+        expect(firstCard?.props['data-pet-tray-item-key']).toBe(firstKey);
+        expect(secondCard?.props['data-pet-tray-item-key']).toBe(secondKey);
+        expect(secondCard?.props['data-pet-source-id']).toBe('source-b');
+
+        await act(async () => {
+            invokeTestInstanceHandler(firstCard, 'onHoverIn');
+        });
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-item-${safeFirst}`)?.props['data-pet-collapsed']).toBe('false');
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-item-${safeSecond}`)?.props['data-pet-collapsed']).toBe('true');
+
+        const replyActionFirst = screen.findByTestId(`desktop-pet-overlay-tray-reply-action-${safeFirst}`);
+        const replyActionSecond = screen.findByTestId(`desktop-pet-overlay-tray-reply-action-${safeSecond}`);
+        expect(replyActionFirst).not.toBeNull();
+        expect(replyActionSecond).not.toBeNull();
+        await act(async () => {
+            invokeTestInstanceHandler(replyActionFirst, 'onPress', { stopPropagation: vi.fn() });
+        });
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-reply-input-${safeFirst}`)).not.toBeNull();
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-reply-input-${safeSecond}`)).toBeNull();
     });
 
     it('uses Codex status icon semantics without making the status badge a reply toggle', async () => {
@@ -1067,11 +1422,12 @@ describe('DesktopPetOverlayRoute selectors', () => {
         ];
         const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
 
+        let hoveredItemKey = '';
         const elementFromPointMock = vi.fn(() => ({
-            closest: (selector: string) => selector === '[data-pet-tray-session-id]'
+            closest: (selector: string) => selector === '[data-pet-tray-item-key]'
                 ? {
                     getAttribute: (name: string) => (
-                        name === 'data-pet-tray-session-id' ? 'session-native-hover' : null
+                        name === 'data-pet-tray-item-key' ? hoveredItemKey : null
                     ),
                 }
                 : null,
@@ -1082,6 +1438,8 @@ describe('DesktopPetOverlayRoute selectors', () => {
         });
         try {
             const screen = await renderScreen(<DesktopPetOverlayRoute />);
+            hoveredItemKey = screen.findByTestId('desktop-pet-overlay-tray-item-session-native-hover')?.props['data-pet-tray-item-key'] ?? '';
+            expect(hoveredItemKey).toEqual(expect.any(String));
             expect(screen.findByTestId('desktop-pet-overlay-tray-reply-action-session-native-hover')?.props.pointerEvents).toBe('none');
             expect(nativeMouseHandler).not.toBeNull();
 
@@ -1313,12 +1671,17 @@ describe('DesktopPetOverlayRoute selectors', () => {
             invokeTestInstanceHandler(item, 'onPress');
         });
 
-        expect(executePetOverlayActionMock).toHaveBeenCalledWith(
+        expect(requestDesktopPetOverlayTrayActionMock).toHaveBeenCalledTimes(1);
+        expect(requestDesktopPetOverlayTrayActionMock).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: 'session-open',
+            origin: 'managed',
+        }));
+        expect(executePetOverlayActionMock).not.toHaveBeenCalledWith(
             'session.open',
-            { sessionId: 'session-open' },
-            expect.objectContaining({ defaultSessionId: 'session-open' }),
+            expect.anything(),
+            expect.anything(),
         );
-        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledTimes(1);
+        expect(showMainWindowFromDesktopPetOverlayMock).not.toHaveBeenCalled();
     });
 
     it('dismisses tray items from the no-drag tray action', async () => {
@@ -2326,11 +2689,25 @@ describe('DesktopPetOverlayRoute selectors', () => {
             });
         });
 
-        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledWith({ reason: 'mascot-click' });
-        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledTimes(1);
+        expect(showMainWindowFromDesktopPetOverlayMock).not.toHaveBeenCalled();
     });
 
-    it('opens the pet management route from the mascot context menu', async () => {
+    it('jumps on mascot hover without overriding an active drag direction', async () => {
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+        const screen = await renderScreen(<DesktopPetOverlayRoute />);
+        const hitbox = screen.findByTestId('desktop-pet-overlay-hitbox');
+
+        await act(async () => {
+            invokeTestInstanceHandler(hitbox, 'onHoverIn');
+        });
+        expect(screen.findByTestId('pet-companion-state')?.props['data-pet-state']).toBe('jumping');
+        await act(async () => {
+            invokeTestInstanceHandler(hitbox, 'onHoverOut');
+        });
+        expect(screen.findByTestId('pet-companion-state')?.props['data-pet-state']).toBe('idle');
+    });
+
+    it('opens source and pet routes and requests app quit from the mascot context menu', async () => {
         sessionsState.current = [];
         const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
         const screen = await renderScreen(<DesktopPetOverlayRoute />);
@@ -2345,15 +2722,36 @@ describe('DesktopPetOverlayRoute selectors', () => {
 
         const menu = screen.root.findAll((node) => (
             Array.isArray(node.props?.items)
-            && node.props.items.some((item: { id?: string }) => item.id === 'manage')
+            && node.props.items.some((item: { id?: string }) => item.id === 'sources')
         ))[0] ?? null;
         expect(menu).not.toBeNull();
+        expect(menu?.props.items.map((item: { id?: string }) => item.id)).toEqual([
+            'sources',
+            'manage',
+            'hide',
+            'quit',
+        ]);
+
+        await act(async () => {
+            menu?.props.onSelect?.('sources');
+        });
+        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledWith({ reason: 'open-sources' });
 
         await act(async () => {
             menu?.props.onSelect?.('manage');
         });
-
         expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledWith({ reason: 'manage-pets' });
+
+        await act(async () => {
+            menu?.props.onSelect?.('hide');
+        });
+        expect(requestDesktopPetOverlayHideMock).toHaveBeenCalledTimes(1);
+        expect(applyLocalSettingsMock).not.toHaveBeenCalled();
+
+        await act(async () => {
+            menu?.props.onSelect?.('quit');
+        });
+        expect(requestDesktopPetOverlayQuitMock).toHaveBeenCalledTimes(1);
     });
 
     it('renders the selected account pet spritesheet instead of hardcoded Blink', async () => {

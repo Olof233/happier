@@ -39,6 +39,8 @@ vi.mock('@expo/vector-icons', () => ({
 
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => authState,
+    useOptionalAuth: () => authState,
+    getCurrentAuth: () => authState,
 }));
 
 vi.mock('@/auth/routing/authRouting', () => ({

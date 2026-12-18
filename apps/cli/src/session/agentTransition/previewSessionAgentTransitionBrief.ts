@@ -122,6 +122,10 @@ export async function previewSessionAgentTransitionBrief(params: Readonly<{
         // Today's view is not the departing Agent's, and no read can turn it
         // back into one — see the omission clause above.
         departingAgentCurrentView: null,
+        // The divider may carry the display-safe work-state snapshot the departing
+        // Agent actually handed over at that boundary. It is structured boundary
+        // content, not today's live Agent-scoped work state.
+        departingWorkState: params.request.workState ?? null,
         transcriptHeadSeqInclusive: params.request.sourceCutoffSeqInclusive,
         // The boundary's LOWER bound, exactly as the divider recorded it, so a
         // native return rebuilds the away-delta it actually sent rather than the

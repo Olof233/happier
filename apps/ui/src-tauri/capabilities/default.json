@@ -7,26 +7,12 @@
   ],
   "permissions": [
     "core:default",
-    "deep-link:default",
-    "http:default",
     "notification:default",
     "core:window:allow-set-background-color",
     "core:window:allow-set-badge-count",
     "core:window:allow-set-badge-label",
-    "dialog:allow-open",
-    {
-      "identifier": "opener:allow-open-url",
-      "allow": [
-        { "url": "https://*" },
-        { "url": "http://*" },
-        { "url": "mailto:*" }
-      ]
-    },
-    "allow-desktop-fetch-update",
-    "allow-desktop-download-update",
-    "allow-desktop-install-update",
-    "allow-desktop-pick-ssh-identity-file",
     "allow-desktop-pick-directory",
+    "allow-desktop-pick-executable",
     "allow-desktop-set-tray-state",
     "allow-desktop-get-app-icon",
     "allow-desktop-set-app-icon",
@@ -34,13 +20,8 @@
     "allow-desktop-pet-overlay-read-window-state",
     "allow-desktop-pet-overlay-set-input-locked",
     "allow-desktop-pet-overlay-reset-position",
+    "allow-desktop-pet-overlay-set-position-offset",
     "allow-emit-desktop-pet-overlay-interaction-result",
-    "allow-start-system-task",
-    "allow-cancel-system-task",
-    "allow-get-system-task-snapshot",
-    "allow-system-tasks-open-log-path",
-    "allow-respond-system-task-prompt",
-    "allow-desktop-uninstall-components",
     "allow-desktop-get-window-chrome-policy",
     "allow-desktop-set-native-title-bar",
     "allow-desktop-get-window-state",
@@ -48,20 +29,17 @@
     "allow-desktop-toggle-window-maximize",
     "allow-desktop-close-window",
     "allow-desktop-show-clickable-notification",
+    "allow-desktop-notification-permission-state",
+    "allow-desktop-request-notification-permission",
+    "allow-desktop-hidden-automation-state",
+    "allow-desktop-hidden-block-notification",
+    "allow-desktop-hidden-network-attempt",
+    "allow-desktop-hidden-last-notification",
+    "allow-desktop-hidden-click-last-notification",
     "allow-desktop-take-pending-notification-data",
+    "allow-desktop-sourcepet-local-request",
     "allow-desktop-show-main-window",
     "allow-desktop-start-window-dragging",
-    "allow-desktop-finish-shutdown",
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "https://**"
-        },
-        {
-          "url": "http://**"
-        }
-      ]
-    }
+    "allow-desktop-finish-shutdown"
   ]
 }

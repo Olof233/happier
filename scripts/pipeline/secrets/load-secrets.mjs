@@ -70,20 +70,12 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       deployEnvironment,
     });
 
-    const legacyAllowed = !String(keychainAccount ?? '').trim();
-
     const baseRead = readKeychainBundleSafe({ service: keychainService, account: baseAccount });
     const envRead = envAccount
       ? readKeychainBundleSafe({ service: keychainService, account: envAccount })
       : { bundle: {}, found: false, unavailable: false };
 
-    // Optional legacy fallback: a single bundle stored without an account.
-    const legacyRead =
-      legacyAllowed && !baseRead.found && !envRead.found
-        ? readKeychainBundleSafe({ service: keychainService, account: undefined })
-        : { bundle: {}, found: false, unavailable: false };
-
-    const keychainUnavailable = baseRead.unavailable || envRead.unavailable || legacyRead.unavailable;
+    const keychainUnavailable = baseRead.unavailable || envRead.unavailable;
     if (keychainUnavailable) {
       if (secretsSource === 'keychain') {
         throw new Error(
@@ -97,7 +89,7 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       return { env: baseEnv, usedKeychain: false, secretValues: [] };
     }
 
-    const foundAny = baseRead.found || envRead.found || legacyRead.found;
+    const foundAny = baseRead.found || envRead.found;
     if (!foundAny && secretsSource === 'keychain') {
       throw new Error(
         [
@@ -109,14 +101,22 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
       );
     }
 
-    const bundle = { ...legacyRead.bundle, ...baseRead.bundle, ...envRead.bundle };
+    const secretValues = new Set();
+    const bundle = Object.fromEntries([baseRead, envRead].flatMap(({ bundle }) =>
+      Object.entries(bundle).map(([name, stored]) => {
+        const value = stored.startsWith('-----BEGIN') && !stored.includes('\n')
+          ? stored.replaceAll('\\n', '\n')
+          : stored;
+        secretValues.add(stored).add(value);
+        return [name, value];
+      })));
 
     // Env-file/process env should override Keychain values for fast iteration.
     const merged = { ...bundle, ...baseEnv };
     return {
       env: merged,
       usedKeychain: Object.keys(bundle).length > 0,
-      secretValues: [...new Set([baseRead, envRead, legacyRead].flatMap(({ bundle }) => Object.values(bundle)))],
+      secretValues: [...secretValues],
     };
   }
 
@@ -126,10 +126,13 @@ export function loadSecrets({ baseEnv, secretsSource, keychainService, keychainA
 // Release build/install/test nodes get an explicit set of toolchain and platform
 // settings. Add variables here only when an actual build input needs them.
 const releaseBuildEnvKeys = new Set([
-  'CI', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
+  'CI', 'GITHUB_ACTIONS', 'YARN_CACHE_FOLDER', 'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC',
   'HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP',
   'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'NO_COLOR',
-  'DEVELOPER_DIR', 'SDKROOT',
+  'DEVELOPER_DIR', 'SDKROOT', 'POSTHOG_API_KEY', 'SENTRY_DSN',
+  'CCACHE_DIR', 'CCACHE_EXECUTABLE', 'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER',
+  // Native UI SDK and compiler paths are public toolchain configuration.
+  'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'JAVA_HOME', 'HAPPIER_WEBKIT_STAGE',
   // VsDevCmd provides these to the native launcher compiler on Windows.
   'INCLUDE', 'LIB', 'LIBPATH',
 ]);

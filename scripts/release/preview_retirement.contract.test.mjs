@@ -1,3 +1,4 @@
+import { assertReleaseRingActive, normalizePublicReleaseChannel } from '../pipeline/release/lib/public-release-rings.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -27,10 +28,9 @@ test('npm publisher freezes next even when explicitly overridden, retaining dev 
     assert.match(result.stderr, /no longer receives updates/);
   }
 });
-test('standalone publisher metadata refuses preview and keeps dev publication active', () => {
-  const run = (channel) => spawnSync(process.execPath, ['scripts/pipeline/release/resolve-public-release-channel-meta.mjs', '--channel', channel], { cwd: root, encoding: 'utf8' });
-  assert.equal(run('dev').status, 0);
-  assert.match(run('preview').stderr, /no longer receives updates/);
+test('public release rings refuse preview and keep dev publication active', () => {
+  assert.doesNotThrow(() => assertReleaseRingActive(normalizePublicReleaseChannel('dev')));
+  assert.throws(() => assertReleaseRingActive(normalizePublicReleaseChannel('preview')), /no longer receives updates/u);
 });
 test('stable Docker push includes preview alias on the existing build', () => {
   const out = execFileSync(process.execPath, ['scripts/pipeline/docker/publish-images.mjs', '--channel', 'stable', '--sha', '0123456789abcdef0123456789abcdef01234567', '--build-relay', 'true', '--build-dev-box', 'true', '--dry-run'], { cwd: root, encoding: 'utf8' });
@@ -60,21 +60,3 @@ test('stable hosted Docker images include the retired preview alias without an e
 });
 
 // STD-08: retired channels have no executable workflow branches.
-test('release graph omits retired preview execution while retaining active issue reconciliation', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const { parse } = await import('yaml');
-  const load = async name => parse(await readFile(join(root, '.github/workflows', name), 'utf8'));
-  const release = await load('release.yml');
-  const channel = await load('release-channel.yml');
-  for (const id of ['snapshot_release_issues', 'advance_release_issues', 'plan_preview']) {
-    assert.equal(release.jobs[id], undefined, `retired combined release job ${id}`);
-  }
-  assert.ok(!Object.keys(release.jobs).some(id => /^prepare_.*_preview$/u.test(id)));
-  assert.equal(channel.jobs.promote_preview, undefined);
-  assert.equal(channel.on.workflow_call.inputs.combined_preview_production, undefined);
-  assert.equal(release.jobs.release_channels.with.confirm, '${{ inputs.confirm }}');
-  assert.ok(channel.jobs.snapshot_release_issues);
-  assert.ok(channel.jobs.advance_release_issues);
-  const snapshot = channel.jobs.snapshot_release_issues.steps.find(step => step.id === 'snapshot');
-  assert.equal(snapshot.env.INCLUDE_PREVIEW_STAGE, "${{ inputs.environment == 'production' }}");
-});

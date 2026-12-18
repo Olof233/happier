@@ -1,5 +1,6 @@
 import { isDesktopPetOverlayWindowContext } from '@/components/pets/desktop/runtime/isDesktopPetOverlayWindowContext';
 import { invokeTauri, isTauriDesktop, listenTauriEvent } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { isLatestVersionCheckDue } from '@/updates/latestVersionCheckFreshness';
 
 import { shouldShowDesktopUpdateStatus } from './state';
@@ -92,7 +93,7 @@ function parseOptionalBoolean(raw: string | undefined): boolean | null {
 }
 
 function resolveUpdateChecksEnabled(): boolean {
-    if (!isTauriDesktop()) return false;
+    if (!isTauriDesktop() || isDesktopLocalMode()) return false;
     // The pet overlay is a second webview of the same app; a check from it would replace the one
     // pending update the Rust adapter holds for the main window.
     if (isDesktopPetOverlayWindowContext()) return false;

@@ -29,6 +29,16 @@ type DesktopWindowChromePolicySnapshot = DesktopWindowChromePolicy & { readFaile
 
 export interface DesktopWindowState {
     isMaximized: boolean;
+    /** Native presentation facts for the main window; absent on older shells. */
+    isVisible?: boolean;
+    isFocused?: boolean;
+    isMinimized?: boolean;
+}
+
+export interface DesktopMainWindowActivity {
+    visible: boolean;
+    focused: boolean;
+    minimized: boolean;
 }
 
 const DISABLED_DESKTOP_WINDOW_CHROME_POLICY: DesktopWindowChromePolicy = {
@@ -116,8 +126,84 @@ export async function setDesktopNativeTitleBar(useNativeTitleBar: boolean): Prom
 }
 
 function normalizeDesktopWindowState(value: unknown): DesktopWindowState {
+    const raw = value as DesktopWindowState | null;
     return {
-        isMaximized: (value as DesktopWindowState | null)?.isMaximized === true,
+        isMaximized: raw?.isMaximized === true,
+        ...(typeof raw?.isVisible === 'boolean' ? { isVisible: raw.isVisible } : {}),
+        ...(typeof raw?.isFocused === 'boolean' ? { isFocused: raw.isFocused } : {}),
+        ...(typeof raw?.isMinimized === 'boolean' ? { isMinimized: raw.isMinimized } : {}),
+    };
+}
+
+function toMainWindowActivity(state: DesktopWindowState): DesktopMainWindowActivity | null {
+    if (
+        typeof state.isVisible !== 'boolean'
+        || typeof state.isFocused !== 'boolean'
+        || typeof state.isMinimized !== 'boolean'
+    ) {
+        return null;
+    }
+    return {
+        visible: state.isVisible,
+        focused: state.isFocused,
+        minimized: state.isMinimized,
+    };
+}
+
+/** Native visibility/focus facts for the main window, independent of chrome controls. */
+export async function getDesktopMainWindowActivityState(): Promise<DesktopMainWindowActivity | null> {
+    if (!isTauriDesktop()) return null;
+    try {
+        const state = normalizeDesktopWindowState(
+            await invokeTauri<DesktopWindowState>(DESKTOP_WINDOW_STATE_COMMAND),
+        );
+        return toMainWindowActivity(state);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Subscribes to the main window's native presentation facts. The initial read runs after the
+ * listener is attached so a visibility transition during startup cannot be missed.
+ */
+export async function listenDesktopMainWindowActivity(
+    handler: (activity: DesktopMainWindowActivity) => void,
+): Promise<() => Promise<void>> {
+    if (!isTauriDesktop()) {
+        return async () => {};
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    const emit = (state: DesktopWindowState) => {
+        const activity = toMainWindowActivity(state);
+        if (activity && !disposed) handler(activity);
+    };
+    try {
+        unlisten = await listenTauriEvent<DesktopWindowState>(
+            DESKTOP_WINDOW_EVENTS.state,
+            (payload) => {
+                emit(normalizeDesktopWindowState(payload));
+            },
+        );
+    } catch {
+        unlisten = null;
+    }
+    try {
+        const initial = normalizeDesktopWindowState(
+            await invokeTauri<DesktopWindowState>(DESKTOP_WINDOW_STATE_COMMAND),
+        );
+        emit(initial);
+    } catch {
+        // Older shells or a closed window: document visibility/focus remain the fallback.
+    }
+    return async () => {
+        disposed = true;
+        try {
+            unlisten?.();
+        } catch {
+            // Shutdown and test fakes can invalidate event handles before cleanup runs.
+        }
     };
 }
 

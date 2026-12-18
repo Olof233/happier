@@ -121,7 +121,6 @@ import type {
   ScheduleInactiveSessionUsageLimitRecoveryCheck,
 } from '@/session/actions/createCliActionDeps';
 import { registerPetRpcHandlers } from '@/pets/rpc/registerPetRpcHandlers';
-import { registerExternalSourcesRpcHandlers } from '@/externalSources/rpcHandlers';
 import { runReplaySummaryForDialog } from '@/session/replay/summary/runReplaySummaryForDialog';
 import { configuration } from '@/configuration';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -1230,9 +1229,6 @@ export function registerMachineRpcHandlers(params: Readonly<{
   registerPetRpcHandlers({
     rpcHandlerManager,
     createAccountPet: params.deps?.createAccountPet,
-  });
-  registerExternalSourcesRpcHandlers({
-    rpcHandlerManager,
   });
   registerMachineSessionHandoffRpcHandlers({
     rpcHandlerManager,

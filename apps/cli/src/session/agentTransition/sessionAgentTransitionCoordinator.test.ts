@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import Fastify from 'fastify';
+import { captureWorkspaceGitBaseline } from './workspaceHandoffFacts';
 import { ApiClient } from '@/api/api';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
@@ -108,6 +114,7 @@ vi.mock('@/session/handoff/metadata/localAgentNativeResumeRecordStore', () => ({
 
 
 const { runSessionAgentTransition } = await import('./sessionAgentTransitionCoordinator');
+const { previewSessionAgentTransitionBrief } = await import('./previewSessionAgentTransitionBrief');
 const { resolveCliFeatureDecision } = await import('@/features/featureDecisionService');
 
 function provideConnectedCredential(serviceId: ConnectedServiceId, profileId: string) {
@@ -2111,5 +2118,884 @@ describe('runSessionAgentTransition', () => {
       expect(readSeedSource()).not.toHaveProperty('returningAgentLastSeenSeq');
       expect(readCommittedTargetView().claudeSessionId).toBeUndefined();
     });
+  });
+});
+
+/**
+ * Continuous synthetic Claude -> Codex -> OpenCode -> Claude roundtrip.
+ *
+ * This is one Session through three REAL coordinator transitions, real Replay
+ * hydration/framing over a synthetic transcript HTTP boundary, real workspace
+ * Git inspection on a fresh temporary repository, real divider serialization
+ * and the real read-only preview rebuild. Only the process stop/idle/resume,
+ * server cutover persistence, native-return local file store and synthetic
+ * provider transcript are stood in at their system boundaries.
+ */
+describe('synthetic P2 Claude -> Codex -> OpenCode -> Claude roundtrip', () => {
+  const execFileAsync = promisify(execFile);
+  const roots: string[] = [];
+
+  async function git(cwd: string, args: string[]): Promise<string> {
+    const result = await execFileAsync('git', args, {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Synthetic Test',
+        GIT_AUTHOR_EMAIL: 'synthetic@example.invalid',
+        GIT_COMMITTER_NAME: 'Synthetic Test',
+        GIT_COMMITTER_EMAIL: 'synthetic@example.invalid',
+      },
+    });
+    return result.stdout;
+  }
+
+  beforeEach(() => {
+    for (const value of Object.values(mocks)) {
+      if (typeof value === 'function' && 'mockReset' in value) (value as { mockReset: () => void }).mockReset();
+    }
+    mocks.callOrder.length = 0;
+    mocks.readAgentNativeResumeRecord.mockResolvedValue(null);
+    mocks.writeAgentNativeResumeRecord.mockResolvedValue(undefined);
+    mocks.fetchAccountMachineReplacements.mockResolvedValue([{ id: 'machine-1' }]);
+    mocks.resolveCliFeatureDecisionForServer.mockResolvedValue({
+      decision: resolveAgentSwitchingDecision({ status: 'ready', features: enabledAgentSwitchingFeatures }),
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const root of roots.splice(0)) {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('carries goals, constraints, decisions, open questions, workspace evolution and native delta through all three switches and matches each preview', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-p2-roundtrip-'));
+    roots.push(root);
+    await git(root, ['init', '-q']);
+    await writeFile(join(root, 'tracked.txt'), 'initial tracked\n');
+    await writeFile(join(root, 'later-tracked.txt'), 'initial later tracked\n');
+    await writeFile(join(root, 'opencode-tracked.txt'), 'initial opencode tracked\n');
+    await git(root, ['add', 'tracked.txt', 'later-tracked.txt', 'opencode-tracked.txt']);
+    await git(root, ['commit', '-qm', 'initial synthetic commit']);
+
+    // Pre-existing workspace changes recorded by the session-start baseline.
+    await writeFile(join(root, 'tracked.txt'), 'pre-existing modification\n');
+    await writeFile(join(root, 'pre-existing-untracked.txt'), 'pre-existing untracked\n');
+    const baseline = await captureWorkspaceGitBaseline({ workspacePath: root });
+    expect(baseline).not.toBeNull();
+
+    type SyntheticRow = Readonly<{
+      id: string;
+      seq: number;
+      localId: string | null;
+      createdAt: number;
+      updatedAt: number;
+      messageRole: string;
+      content: unknown;
+    }>;
+    const transcript: SyntheticRow[] = [];
+    let currentSeq = 0;
+    const appendDialog = (role: 'user' | 'agent', text: string): number => {
+      currentSeq += 1;
+      transcript.push({
+        id: `row-${currentSeq}`,
+        seq: currentSeq,
+        localId: null,
+        createdAt: currentSeq,
+        updatedAt: currentSeq,
+        messageRole: role,
+        content: {
+          t: 'plain',
+          v: { role, content: { type: 'text', text } },
+        },
+      });
+      return currentSeq;
+    };
+    appendDialog('user', 'Original goal: ship the migration safely without touching production credentials.');
+    appendDialog('agent', 'Claude: recorded the original constraints and decisions before leaving.');
+
+    const app = Fastify();
+    app.get('/v1/sessions/:id/messages', async (request) => {
+      const query = request.query as Record<string, string | undefined>;
+      const beforeSeq = query.beforeSeq !== undefined ? Number(query.beforeSeq) : null;
+      const afterSeq = query.afterSeq !== undefined ? Number(query.afterSeq) : null;
+      const limitRaw = query.limit !== undefined ? Number(query.limit) : 500;
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.floor(limitRaw))) : 500;
+      const roles = typeof query.roles === 'string'
+        ? new Set(query.roles.split(','))
+        : typeof query.role === 'string'
+          ? new Set([query.role])
+          : null;
+      let rows = transcript
+        .filter((row) => (beforeSeq === null || row.seq < beforeSeq)
+          && (afterSeq === null || row.seq > afterSeq)
+          && (roles === null || roles.has(row.messageRole)))
+        .slice()
+        .sort((left, right) => left.seq - right.seq);
+      if (rows.length > limit) rows = rows.slice(rows.length - limit);
+      return {
+        messages: rows,
+        hasMore: false,
+        nextBeforeSeq: null,
+        nextAfterSeq: null,
+      };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: resolveServerHttpBaseUrl() });
+    const replay = await vi.importActual<typeof import('@/session/replay/resolveReplaySeedDraft')>(
+      '@/session/replay/resolveReplaySeedDraft',
+    );
+    mocks.resolveReplaySeedDraft.mockImplementation(replay.resolveReplaySeedDraft);
+
+    const nativeRecords = new Map<string, Readonly<{
+      identity: { v: 1; vendorResumeId: string };
+      departureSeqInclusive: number;
+      auth?: unknown;
+    }>>();
+    mocks.readAgentNativeResumeRecord.mockImplementation(async (key: { happierSessionId: string; agentId: string }) => (
+      nativeRecords.get(`${key.happierSessionId}:${key.agentId}`) ?? null
+    ));
+    mocks.writeAgentNativeResumeRecord.mockImplementation(async (input: {
+      happierSessionId: string;
+      agentId: string;
+      identity: { v: 1; vendorResumeId: string } | null;
+      departureSeqInclusive: number;
+      auth?: unknown;
+    }) => {
+      const key = `${input.happierSessionId}:${input.agentId}`;
+      if (!input.identity) {
+        nativeRecords.delete(key);
+        return;
+      }
+      nativeRecords.set(key, {
+        identity: input.identity,
+        departureSeqInclusive: input.departureSeqInclusive,
+        ...(input.auth !== undefined ? { auth: input.auth } : {}),
+      });
+    });
+    mocks.findTranscriptEncryptedMessageByLocalIdV2.mockResolvedValue({ type: 'not_found' });
+    mocks.bootstrapAccountSettingsContext.mockResolvedValue({ settings: {} });
+
+    let metadataVersion = 7;
+    let metadata: Record<string, unknown> = {
+      path: root,
+      host: 'synthetic-host',
+      machineId: 'machine-1',
+      flavor: 'claude',
+      claudeSessionId: 'claude-native-1',
+      permissionMode: 'default',
+      workspaceGitBaselineV1: baseline,
+      sessionWorkStateV1: {
+        v: 1,
+        backendId: 'claude',
+        updatedAt: 1,
+        primaryItemId: 'goal-controls-1',
+        items: [
+          { id: 'goal-controls-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'GoalControls: ship safely across harnesses', updatedAt: 1 },
+          { id: 'task-controls-1', kind: 'task', origin: 'vendor', status: 'active', title: 'GoalControls current task', updatedAt: 1 },
+        ],
+      },
+    };
+    const currentRawSession = (overrides: Record<string, unknown> = {}) => rawSession(metadata, {
+      seq: currentSeq,
+      metadataVersion,
+      path: root,
+      encryptionMode: 'plain',
+      active: false,
+      ...overrides,
+    });
+    const readCurrentTargetView = (): Record<string, unknown> => JSON.parse(JSON.stringify(metadata)) as Record<string, unknown>;
+
+    const dividers: Array<ReturnType<typeof readSessionAgentTransitionDividerV1>> = [];
+    const sentSeeds: string[] = [];
+    const admissions: Array<{ localId?: string }> = [];
+
+    const runOneTransition = async (input: Readonly<{
+      localId: string;
+      expectedCurrentAgentId: string;
+      selection: Record<string, unknown>;
+      text: string;
+      handoffContext?: Record<string, unknown>;
+      handoffContextMode?: 'replace' | 'merge';
+    }>) => {
+      mocks.resolveSessionTransportContext.mockReset();
+      mocks.resolveSessionTransportContext.mockResolvedValue({
+        ok: true,
+        sessionId: SESSION_ID,
+        rawSession: currentRawSession(),
+        ctx: { encryptionKey: new Uint8Array(), encryptionVariant: 'dataKey' },
+        mode: 'plain',
+      });
+      mocks.waitForSessionIdle.mockReset();
+      mocks.waitForSessionIdle.mockResolvedValue({ ok: true, sessionId: SESSION_ID, idle: true, observedAt: 1 });
+      mocks.resolveTrustedSessionAttachmentLocalImagePaths.mockReset();
+      mocks.resolveTrustedSessionAttachmentLocalImagePaths.mockResolvedValue(new Set<string>());
+      mocks.fetchSessionByIdCompat.mockReset();
+      mocks.fetchSessionByIdCompat.mockImplementation(async () => currentRawSession());
+      mocks.requestSessionStop.mockReset();
+      mocks.requestSessionStop.mockImplementation(async () => {
+        mocks.callOrder.push('stop');
+        return { ok: true, sessionId: SESSION_ID, stopped: true };
+      });
+      mocks.enqueuePendingQueueV2MessageViaHttp.mockReset();
+      mocks.enqueuePendingQueueV2MessageViaHttp.mockImplementation(async (payload: { body?: { localId?: string } }) => {
+        mocks.callOrder.push('admit');
+        admissions.push({ localId: payload.body?.localId });
+        return { didWrite: true, terminal: false, suppressed: false };
+      });
+      mocks.requestInactiveSessionResume.mockReset();
+      mocks.requestInactiveSessionResume.mockImplementation(async () => {
+        mocks.callOrder.push('resume');
+        return { ok: true };
+      });
+      mocks.commitSessionAgentTransitionCutover.mockReset();
+      mocks.commitSessionAgentTransitionCutover.mockImplementation(async (cutover: {
+        currentView: { expectedMetadataVersion: number; metadataCiphertext: string };
+        divider: {
+          localId: string;
+          content: {
+            t: 'plain';
+            v: { role: string; content: { type: string; data: Record<string, unknown> } };
+          };
+        };
+      }) => {
+        expect(cutover.currentView.expectedMetadataVersion).toBe(metadataVersion);
+        mocks.callOrder.push('cutover');
+        const written = JSON.parse(cutover.currentView.metadataCiphertext) as Record<string, unknown>;
+        metadata = written;
+        metadataVersion += 1;
+        const divider = readSessionAgentTransitionDividerV1({
+          localId: cutover.divider.localId,
+          event: cutover.divider.content.v.content.data,
+        });
+        if (!divider) throw new Error('Expected a serialized transition divider');
+        dividers.push(divider);
+        // The divider row advances the Session seq even though replay ignores it.
+        currentSeq += 1;
+        const seed = (written.replaySeedV1 as { seedText?: unknown } | undefined)?.seedText;
+        if (typeof seed === 'string') sentSeeds.push(seed);
+        return { status: 'settled' as const, response: { ok: true as const, dividerSeq: currentSeq } };
+      });
+
+      const result = await runSessionAgentTransition({
+        credentials,
+        request: request({
+          expectedCurrentAgentId: input.expectedCurrentAgentId,
+          selection: input.selection,
+          input: { text: input.text, localId: input.localId, meta: {} },
+          ...(input.handoffContext ? { handoffContext: input.handoffContext } : {}),
+          ...(input.handoffContext && input.handoffContextMode ? { handoffContextMode: input.handoffContextMode } : {}),
+        } as Partial<SessionAgentTransitionRequestV1>),
+      });
+      return result;
+    };
+
+    const previewDivider = async (index: number) => {
+      const divider = dividers[index]!;
+      mocks.resolveSessionTransportContext.mockReset();
+      mocks.resolveSessionTransportContext.mockResolvedValue({
+        ok: true,
+        sessionId: SESSION_ID,
+        rawSession: currentRawSession(),
+        ctx: { encryptionKey: new Uint8Array(), encryptionVariant: 'dataKey' },
+        mode: 'plain',
+      });
+      return await previewSessionAgentTransitionBrief({
+        credentials,
+        request: {
+          v: 1,
+          sessionId: SESSION_ID,
+          sourceCutoffSeqInclusive: divider.sourceCutoffSeqInclusive,
+          ...(typeof divider.returningAgentLastSeenSeqInclusive === 'number'
+            ? { returningAgentLastSeenSeqInclusive: divider.returningAgentLastSeenSeqInclusive }
+            : {}),
+          sourceAgentId: divider.fromAgentId,
+          targetAgentId: divider.toAgentId,
+          ...(divider.handoffContext ? { handoffContext: divider.handoffContext } : {}),
+          ...(divider.workspaceFacts ? { workspaceFacts: divider.workspaceFacts } : {}),
+          ...(divider.workState ? { workState: divider.workState } : {}),
+        },
+      });
+    };
+
+    try {
+      // A timeout/cancel before any effect must not advance the boundary.
+      mocks.resolveSessionTransportContext.mockResolvedValue({
+        ok: true,
+        sessionId: SESSION_ID,
+        rawSession: currentRawSession(),
+        ctx: { encryptionKey: new Uint8Array(), encryptionVariant: 'dataKey' },
+        mode: 'plain',
+      });
+      mocks.waitForSessionIdle.mockResolvedValue({ ok: false, code: 'timeout' });
+      mocks.fetchSessionByIdCompat.mockImplementation(async () => currentRawSession());
+      mocks.requestSessionStop.mockImplementation(async () => { mocks.callOrder.push('stop'); return { ok: true, sessionId: SESSION_ID, stopped: true }; });
+      mocks.commitSessionAgentTransitionCutover.mockImplementation(async () => { mocks.callOrder.push('cutover'); return { status: 'settled' as const, response: { ok: true as const, dividerSeq: 101 } }; });
+      mocks.enqueuePendingQueueV2MessageViaHttp.mockImplementation(async () => { mocks.callOrder.push('admit'); return { didWrite: true, terminal: false, suppressed: false }; });
+      mocks.requestInactiveSessionResume.mockImplementation(async () => { mocks.callOrder.push('resume'); return { ok: true }; });
+      mocks.resolveTrustedSessionAttachmentLocalImagePaths.mockResolvedValue(new Set<string>());
+      mocks.resolveSessionTransportContext.mockResolvedValue({
+        ok: true,
+        sessionId: SESSION_ID,
+        rawSession: currentRawSession(),
+        ctx: { encryptionKey: new Uint8Array(), encryptionVariant: 'dataKey' },
+        mode: 'plain',
+      });
+      const beforeTimeout = JSON.stringify(metadata);
+      const timedOut = await runSessionAgentTransition({
+        credentials,
+        request: request({ selection: { v: 1, agentId: 'codex' }, input: { text: 'keep going', localId: 'local-timeout', meta: {} } }),
+      });
+      expect(timedOut).toEqual({ type: 'rejected', code: 'source_not_idle', sourceEffect: 'none' });
+      expect(mocks.callOrder).toEqual([]);
+      expect(JSON.stringify(metadata)).toBe(beforeTimeout);
+      expect(dividers).toHaveLength(0);
+
+      // 1. Claude -> Codex: initial user requirements, goalControls work state,
+      // workspace baseline attribution and exact preview equality.
+      const firstResult = await runOneTransition({
+        localId: 'local-claude-codex',
+        expectedCurrentAgentId: 'claude',
+        selection: { v: 1, agentId: 'codex' },
+        text: 'Continue as Codex with the original constraints.',
+        handoffContext: {
+          v: 1,
+          goals: [{ text: 'User handoff goal: preserve the original outcome', source: 'user' }],
+          constraints: [
+            { text: 'Do not touch production credentials', source: 'user' },
+            { text: 'Keep all verification hidden', source: 'user' },
+          ],
+          decisions: [{ text: 'Keep the transcript local', source: 'user', confirmed: true }],
+          openQuestions: [{ text: 'Should Windows packaging change?', source: 'user' }],
+        },
+      });
+      expect(firstResult).toEqual({ type: 'accepted', localId: 'local-claude-codex' });
+      expect(dividers).toHaveLength(1);
+      const seed1 = sentSeeds[0]!;
+      expect(seed1).toContain('- Goal [user]: User handoff goal: preserve the original outcome');
+      expect(seed1).toContain('- Constraint [user]: Do not touch production credentials');
+      expect(seed1).toContain('- Decision [user, confirmed]: Keep the transcript local');
+      expect(seed1).toContain('- Open question [user]: Should Windows packaging change?');
+      expect(seed1).toContain('GoalControls: ship safely across harnesses');
+      expect(seed1).toContain('Already present before this session: staged 0, unstaged 1, untracked 1');
+      expect(seed1).toContain('Changed since the recorded session baseline: staged 0, unstaged 0, untracked 0');
+      expect(seed1).not.toContain('later-tracked.txt');
+      expect(dividers[0]?.handoffContext).toMatchObject({
+        goals: [{ text: 'User handoff goal: preserve the original outcome', source: 'user' }],
+        constraints: expect.arrayContaining([{ text: 'Do not touch production credentials', source: 'user' }]),
+        decisions: [{ text: 'Keep the transcript local', source: 'user', confirmed: true }],
+        openQuestions: [{ text: 'Should Windows packaging change?', source: 'user' }],
+      });
+      expect(dividers[0]?.workState?.items[0]?.title).toBe('GoalControls: ship safely across harnesses');
+      expect(dividers[0]?.workspaceFacts).toMatchObject({
+        status: 'ok',
+        baseline: {
+          available: true,
+          headChanged: false,
+          preExisting: {
+            staged: { count: 0 },
+            unstaged: { count: 1, files: ['tracked.txt'] },
+            untracked: { count: 1, files: ['pre-existing-untracked.txt'] },
+          },
+          changedSinceBaseline: {
+            staged: { count: 0 },
+            unstaged: { count: 0 },
+            untracked: { count: 0 },
+          },
+        },
+      });
+      const preview1 = await previewDivider(0);
+      expect(preview1).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed1 });
+
+      // Simulate Codex accepting the replay seed, publishing a live goal, and
+      // adding workspace + transcript changes after Claude left.
+      metadata = {
+        ...metadata,
+        flavor: 'codex',
+        claudeSessionId: undefined,
+        codexSessionId: 'codex-native-1',
+        replaySeedV1: {
+          ...(metadata.replaySeedV1 as Record<string, unknown>),
+          seedText: '',
+          appliedToLocalId: 'codex-first-prompt',
+          appliedAtMs: 100,
+        },
+        sessionWorkStateV1: {
+          v: 1,
+          backendId: 'codex',
+          updatedAt: 2,
+          primaryItemId: 'codex-goal',
+          items: [
+            { id: 'codex-goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Codex live goal', updatedAt: 2 },
+            { id: 'codex-task', kind: 'task', origin: 'vendor', status: 'active', title: 'Codex current task', updatedAt: 2 },
+          ],
+        },
+      };
+      metadataVersion += 1;
+      await writeFile(join(root, 'codex-commit.txt'), 'codex commit\n');
+      await git(root, ['add', 'codex-commit.txt']);
+      await git(root, ['commit', '-qm', 'codex commit while claude was away']);
+      await writeFile(join(root, 'codex-staged.txt'), 'codex staged\n');
+      await git(root, ['add', 'codex-staged.txt']);
+      await writeFile(join(root, 'later-tracked.txt'), 'codex unstaged change\n');
+      await writeFile(join(root, 'codex-untracked.txt'), 'codex untracked\n');
+      appendDialog('user', 'Codex: continue the migration using the original goal.');
+      appendDialog('agent', 'Codex: committed work and left staged/untracked changes.');
+
+      // 2. Codex -> OpenCode: new notes merge with carried constraints and
+      // decisions; the later workspace commit/staged/unstaged/untracked changes
+      // are attributed from the same session-start baseline.
+      const secondResult = await runOneTransition({
+        localId: 'local-codex-opencode',
+        expectedCurrentAgentId: 'codex',
+        selection: { v: 1, agentId: 'opencode' },
+        text: 'Continue as OpenCode from the accumulated handoff.',
+        handoffContext: {
+          v: 1,
+          nextSteps: [{ text: 'OpenCode next step: verify the staged file', source: 'user' }],
+          constraints: [{ text: 'Keep fixtures local and synthetic', source: 'user' }],
+        },
+      });
+      expect(secondResult).toEqual({ type: 'accepted', localId: 'local-codex-opencode' });
+      expect(dividers).toHaveLength(2);
+      const seed2 = sentSeeds[1]!;
+      expect(seed2).toContain('Codex live goal');
+      expect(seed2).toContain('Do not touch production credentials');
+      expect(seed2).toContain('Keep fixtures local and synthetic');
+      expect(seed2).toContain('OpenCode next step: verify the staged file');
+      expect(seed2).toContain('Keep the transcript local');
+      expect(seed2).toContain('Should Windows packaging change?');
+      expect(seed2).toContain('Session baseline HEAD changed since the recorded baseline.');
+      expect(seed2).toContain('Already present before this session: staged 0, unstaged 1, untracked 1');
+      expect(seed2).toContain('Changed since the recorded session baseline: staged 1, unstaged 1, untracked 1');
+      expect(seed2).toContain('codex-staged.txt');
+      expect(seed2).toContain('later-tracked.txt');
+      expect(seed2).toContain('codex-untracked.txt');
+      expect(dividers[1]?.handoffContext?.constraints?.map((entry) => entry.text)).toEqual([
+        'Do not touch production credentials',
+        'Keep all verification hidden',
+        'Keep fixtures local and synthetic',
+      ]);
+      expect(dividers[1]?.handoffContext?.nextSteps).toEqual([
+        { text: 'OpenCode next step: verify the staged file', source: 'user' },
+      ]);
+      const preview2 = await previewDivider(1);
+      expect(preview2).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed2 });
+
+      // Simulate OpenCode working and changing both workspace and transcript.
+      metadata = {
+        ...metadata,
+        flavor: 'opencode',
+        codexSessionId: undefined,
+        opencodeSessionId: 'opencode-native-1',
+        replaySeedV1: {
+          ...(metadata.replaySeedV1 as Record<string, unknown>),
+          seedText: '',
+          appliedToLocalId: 'opencode-first-prompt',
+          appliedAtMs: 200,
+        },
+        sessionWorkStateV1: {
+          v: 1,
+          backendId: 'opencode',
+          updatedAt: 3,
+          primaryItemId: 'opencode-goal',
+          items: [
+            { id: 'opencode-goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'OpenCode live goal', updatedAt: 3 },
+            { id: 'opencode-todo', kind: 'todo', origin: 'vendor', status: 'pending', title: 'OpenCode pending todo', updatedAt: 3 },
+          ],
+        },
+      };
+      metadataVersion += 1;
+      await writeFile(join(root, 'opencode-commit.txt'), 'opencode commit\n');
+      await git(root, ['add', 'opencode-commit.txt']);
+      await git(root, ['commit', '-qm', 'opencode commit']);
+      await writeFile(join(root, 'opencode-staged.txt'), 'opencode staged\n');
+      await git(root, ['add', 'opencode-staged.txt']);
+      await writeFile(join(root, 'opencode-tracked.txt'), 'opencode unstaged\n');
+      await writeFile(join(root, 'opencode-untracked.txt'), 'opencode untracked\n');
+      appendDialog('user', 'OpenCode: finish the current task and report open questions.');
+      appendDialog('agent', 'OpenCode: produced the final away-delta turn.');
+
+      // 3. OpenCode -> Claude: native return uses the recorded Claude identity
+      // and away-delta lower bound, while carrying all previous structured notes.
+      const thirdResult = await runOneTransition({
+        localId: 'local-opencode-claude',
+        expectedCurrentAgentId: 'opencode',
+        selection: { v: 1, agentId: 'claude' },
+        text: 'Return to Claude and continue from the delta.',
+      });
+      expect(thirdResult).toEqual({ type: 'accepted', localId: 'local-opencode-claude' });
+      expect(dividers).toHaveLength(3);
+      expect(metadata.flavor).toBe('claude');
+      expect(metadata.claudeSessionId).toBe('claude-native-1');
+      expect(metadata.opencodeSessionId).toBeUndefined();
+      expect(metadata.codexSessionId).toBeUndefined();
+      expect(dividers[2]?.returningAgentLastSeenSeqInclusive).toBe(2);
+      expect(dividers[2]?.handoffContext?.constraints?.map((entry) => entry.text)).toEqual([
+        'Do not touch production credentials',
+        'Keep all verification hidden',
+        'Keep fixtures local and synthetic',
+      ]);
+      expect(dividers[2]?.handoffContext?.decisions).toEqual([
+        { text: 'Keep the transcript local', source: 'user', confirmed: true },
+      ]);
+      expect(dividers[2]?.handoffContext?.openQuestions).toEqual([
+        { text: 'Should Windows packaging change?', source: 'user' },
+      ]);
+      expect(dividers[2]?.handoffContext?.goals?.map((entry) => entry.text)).toContain(
+        'User handoff goal: preserve the original outcome',
+      );
+      const seed3 = sentSeeds[2]!;
+      expect(seed3).toContain('OpenCode live goal');
+      expect(seed3).toContain('Do not touch production credentials');
+      expect(seed3).toContain('Keep the transcript local');
+      expect(seed3).toContain('Should Windows packaging change?');
+      expect(seed3).toContain('User handoff goal: preserve the original outcome');
+      expect(seed3).toContain('Codex: committed work and left staged/untracked changes.');
+      expect(seed3).toContain('OpenCode: produced the final away-delta turn.');
+      expect(seed3).not.toContain('Original goal: ship the migration safely without touching production credentials.');
+      expect(seed3).toContain('Session baseline HEAD changed since the recorded baseline.');
+      expect(seed3).toContain('Already present before this session: staged 0, unstaged 1, untracked 1');
+      expect(seed3).toContain('Changed since the recorded session baseline: staged 1, unstaged 2, untracked 2');
+      expect(seed3).toContain('opencode-staged.txt');
+      expect(seed3).toContain('opencode-tracked.txt');
+      expect(seed3).toContain('opencode-untracked.txt');
+      const preview3 = await previewDivider(2);
+      expect(preview3).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed3 });
+
+      // Simulate Claude accepting the returned seed and taking a turn.
+      metadata = {
+        ...metadata,
+        replaySeedV1: {
+          ...(metadata.replaySeedV1 as Record<string, unknown>),
+          seedText: '',
+          appliedToLocalId: 'claude-returned-prompt',
+          appliedAtMs: 300,
+        },
+      };
+      metadataVersion += 1;
+      appendDialog('agent', 'Claude: handled the returned delta without replaying old history.');
+
+      // 4. Claude -> Codex with an explicitly saved complete replacement draft:
+      // a removed constraint, resolved open question, replaced next step and
+      // replaced goal must stay gone instead of being merged back from earlier.
+      const replacedHandoffContext = {
+        v: 1,
+        goals: [{ text: 'Revised goal after replacement', source: 'user' }],
+        constraints: [{ text: 'Use only isolated synthetic fixtures', source: 'user' }],
+        nextSteps: [{ text: 'Re-run the synthetic roundtrip once', source: 'user' }],
+        decisions: [{ text: 'Keep the transcript local', source: 'user', confirmed: true }],
+        openQuestions: [],
+      };
+      const fourthResult = await runOneTransition({
+        localId: 'local-claude-codex-replace',
+        expectedCurrentAgentId: 'claude',
+        selection: { v: 1, agentId: 'codex' },
+        text: 'Continue with the edited complete handoff notes.',
+        handoffContext: replacedHandoffContext,
+        handoffContextMode: 'replace',
+      });
+      expect(fourthResult).toEqual({ type: 'accepted', localId: 'local-claude-codex-replace' });
+      expect(dividers).toHaveLength(4);
+      expect(dividers[3]?.handoffContext).toEqual({
+        v: 1,
+        goals: [{ text: 'Revised goal after replacement', source: 'user' }],
+        constraints: [{ text: 'Use only isolated synthetic fixtures', source: 'user' }],
+        nextSteps: [{ text: 'Re-run the synthetic roundtrip once', source: 'user' }],
+        decisions: [{ text: 'Keep the transcript local', source: 'user', confirmed: true }],
+      });
+      expect(metadata.sessionHandoffContextV1).toEqual(dividers[3]?.handoffContext);
+      const seed4 = sentSeeds[3]!;
+      expect(seed4).toContain('Use only isolated synthetic fixtures');
+      expect(seed4).toContain('Revised goal after replacement');
+      expect(seed4).toContain('Re-run the synthetic roundtrip once');
+      expect(seed4).not.toContain('Do not touch production credentials');
+      expect(seed4).not.toContain('Keep all verification hidden');
+      expect(seed4).not.toContain('Should Windows packaging change?');
+      expect(seed4).not.toContain('User handoff goal: preserve the original outcome');
+      expect(seed4).not.toContain('OpenCode next step: verify the staged file');
+      const preview4 = await previewDivider(3);
+      expect(preview4).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed4 });
+      // Existing divider snapshots never change when later notes are replaced.
+      expect(await previewDivider(0)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed1 });
+      expect(await previewDivider(1)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed2 });
+      expect(await previewDivider(2)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed3 });
+
+      // Simulate Codex accepting its replacement seed before an explicit clear.
+      metadata = {
+        ...metadata,
+        replaySeedV1: {
+          ...(metadata.replaySeedV1 as Record<string, unknown>),
+          seedText: '',
+          appliedToLocalId: 'codex-replacement-prompt',
+          appliedAtMs: 400,
+        },
+      };
+      metadataVersion += 1;
+      appendDialog('agent', 'Codex: applied the replacement handoff notes.');
+
+      // 5. Codex -> OpenCode with explicit clear (`{v:1}` + replace): the carried
+      // notes stay cleared, later seed/preview contain no handoff block, and
+      // earlier dividers/previews remain byte-stable.
+      const fifthResult = await runOneTransition({
+        localId: 'local-codex-opencode-clear',
+        expectedCurrentAgentId: 'codex',
+        selection: { v: 1, agentId: 'opencode' },
+        text: 'Continue after explicitly clearing the handoff notes.',
+        handoffContext: { v: 1 },
+        handoffContextMode: 'replace',
+      });
+      expect(fifthResult).toEqual({ type: 'accepted', localId: 'local-codex-opencode-clear' });
+      expect(dividers).toHaveLength(5);
+      expect(dividers[4]?.handoffContext).toBeUndefined();
+      expect(metadata.sessionHandoffContextV1).toBeUndefined();
+      const seed5 = sentSeeds[4]!;
+      expect(seed5).not.toContain('<handoff_context>');
+      expect(seed5).not.toContain('Use only isolated synthetic fixtures');
+      expect(seed5).not.toContain('Do not touch production credentials');
+      const preview5 = await previewDivider(4);
+      expect(preview5).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed5 });
+      expect(await previewDivider(0)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed1 });
+      expect(await previewDivider(1)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed2 });
+      expect(await previewDivider(2)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed3 });
+      expect(await previewDivider(3)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed4 });
+
+      // Changing Git after the switch must not rewrite any earlier boundary's
+      // preview: the preview uses the divider's recorded structured facts and
+      // cutoff, not the current workspace.
+      await writeFile(join(root, 'after-roundtrip-untracked.txt'), 'later change not in any boundary\n');
+      await git(root, ['add', 'after-roundtrip-untracked.txt']);
+      await git(root, ['commit', '-qm', 'post-roundtrip commit']);
+      await writeFile(join(root, 'after-roundtrip-unstaged.txt'), 'later unstaged change\n');
+      const preview1After = await previewDivider(0);
+      expect(preview1After).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed1 });
+      expect(preview1After.type === 'rebuilt' ? preview1After.briefText : '').not.toContain('after-roundtrip-untracked.txt');
+      const preview2After = await previewDivider(1);
+      expect(preview2After).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed2 });
+      const preview3After = await previewDivider(2);
+      expect(preview3After).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed3 });
+      expect(await previewDivider(3)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed4 });
+      expect(await previewDivider(4)).toEqual({ type: 'rebuilt', protocolVersion: 1, briefText: seed5 });
+      expect(admissions.map((entry) => entry.localId)).toEqual([
+        'local-claude-codex',
+        'local-codex-opencode',
+        'local-opencode-claude',
+        'local-claude-codex-replace',
+        'local-codex-opencode-clear',
+      ]);
+    } finally {
+      restoreHttp();
+      await app.close();
+    }
+  });
+
+  it('keeps a rate-limited admission from activating a target or submitting a second input', async () => {
+    primeHappyPath();
+    mocks.enqueuePendingQueueV2MessageViaHttp.mockRejectedValue(Object.assign(
+      new Error('429 Too Many Requests'),
+      { response: { status: 429 } },
+    ));
+    const result = await runSessionAgentTransition({
+      credentials,
+      request: request({ input: { text: 'keep going', localId: 'local-rate-limited', meta: {} } }),
+    });
+    expect(result).toEqual({
+      type: 'partially_applied',
+      localId: 'local-rate-limited',
+      applied: 'current_view_committed',
+      code: 'input_admission_failed',
+    });
+    expect(mocks.commitSessionAgentTransitionCutover).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueuePendingQueueV2MessageViaHttp).toHaveBeenCalledTimes(1);
+    expect(mocks.requestInactiveSessionResume).not.toHaveBeenCalled();
+  });
+
+  it('continues with a plain-text replay when the workspace is not Git or facts are unavailable', async () => {
+    const nonGitRoot = await mkdtemp(join(tmpdir(), 'happier-p2-nongit-'));
+    roots.push(nonGitRoot);
+    await writeFile(join(nonGitRoot, 'plain.txt'), 'not a repository\n');
+    const app = Fastify();
+    app.get('/v1/sessions/:id/messages', async (request) => {
+      const query = request.query as Record<string, string | undefined>;
+      const beforeSeq = query.beforeSeq !== undefined ? Number(query.beforeSeq) : null;
+      const roles = typeof query.roles === 'string' ? new Set(query.roles.split(',')) : null;
+      const rows = [
+        {
+          id: 'row-1', seq: 1, localId: null, createdAt: 1, updatedAt: 1, messageRole: 'user',
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Plain text task survives without Git facts' } } },
+        },
+        {
+          id: 'row-2', seq: 2, localId: null, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+          content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Plain text reply' } } },
+        },
+      ].filter((row) => (beforeSeq === null || row.seq < beforeSeq) && (roles === null || roles.has(row.messageRole)));
+      return { messages: rows, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: resolveServerHttpBaseUrl() });
+    const replay = await vi.importActual<typeof import('@/session/replay/resolveReplaySeedDraft')>(
+      '@/session/replay/resolveReplaySeedDraft',
+    );
+    mocks.resolveReplaySeedDraft.mockImplementation(replay.resolveReplaySeedDraft);
+    const metadata = {
+      path: nonGitRoot,
+      host: 'synthetic-host',
+      machineId: 'machine-1',
+      flavor: 'claude',
+      claudeSessionId: 'claude-native-plain',
+      permissionMode: 'default',
+    };
+    const raw = () => rawSession(metadata, { seq: 2, metadataVersion: 3, path: nonGitRoot, encryptionMode: 'plain', active: false });
+    mocks.resolveSessionTransportContext.mockResolvedValue({
+      ok: true, sessionId: SESSION_ID, rawSession: raw(),
+      ctx: { encryptionKey: new Uint8Array(), encryptionVariant: 'dataKey' }, mode: 'plain',
+    });
+    mocks.waitForSessionIdle.mockResolvedValue({ ok: true, sessionId: SESSION_ID, idle: true, observedAt: 1 });
+    mocks.resolveTrustedSessionAttachmentLocalImagePaths.mockResolvedValue(new Set<string>());
+    mocks.fetchSessionByIdCompat.mockImplementation(async () => raw());
+    mocks.requestSessionStop.mockResolvedValue({ ok: true, sessionId: SESSION_ID, stopped: true });
+    mocks.enqueuePendingQueueV2MessageViaHttp.mockResolvedValue({ didWrite: true, terminal: false, suppressed: false });
+    mocks.requestInactiveSessionResume.mockResolvedValue({ ok: true });
+    mocks.bootstrapAccountSettingsContext.mockResolvedValue({ settings: {} });
+    mocks.findTranscriptEncryptedMessageByLocalIdV2.mockResolvedValue({ type: 'not_found' });
+    mocks.commitSessionAgentTransitionCutover.mockImplementation(async (cutover: {
+      currentView: { metadataCiphertext: string };
+      divider: { localId: string; content: { t: 'plain'; v: { content: { data: Record<string, unknown> } } } };
+    }) => {
+      const written = JSON.parse(cutover.currentView.metadataCiphertext) as Record<string, unknown>;
+      metadata.flavor = written.flavor as string;
+      return { status: 'settled' as const, response: { ok: true as const, dividerSeq: 3 } };
+    });
+    try {
+      const result = await runSessionAgentTransition({ credentials, request: request() });
+      expect(result).toEqual({ type: 'accepted', localId: LOCAL_ID });
+      const cutover = mocks.commitSessionAgentTransitionCutover.mock.calls[0]?.[0];
+      const written = JSON.parse(cutover.currentView.metadataCiphertext) as Record<string, unknown>;
+      const divider = readSessionAgentTransitionDividerV1({
+        localId: cutover.divider.localId,
+        event: cutover.divider.content.v.content.data,
+      });
+      expect(divider?.workspaceFacts).toBeUndefined();
+      const seedText = (written.replaySeedV1 as { seedText: string }).seedText;
+      expect(seedText).toContain('Plain text task survives without Git facts');
+      expect(seedText).not.toContain('<workspace_facts>');
+    } finally {
+      restoreHttp();
+      await app.close();
+    }
+  });
+
+  it('falls back to a fresh full replay when the returning Claude native record is missing and keeps a readable recovery action for a missing native session', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-p2-fallback-'));
+    roots.push(root);
+    await git(root, ['init', '-q']);
+    await writeFile(join(root, 'tracked.txt'), 'initial\n');
+    await git(root, ['add', 'tracked.txt']);
+    await git(root, ['commit', '-qm', 'initial']);
+    const baseline = await captureWorkspaceGitBaseline({ workspacePath: root });
+    const transcript = [
+      {
+        id: 'row-1', seq: 1, localId: null, createdAt: 1, updatedAt: 1, messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Original full-prefix user goal' } } },
+      },
+      {
+        id: 'row-2', seq: 2, localId: null, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Original full-prefix assistant reply' } } },
+      },
+    ];
+    const app = Fastify();
+    app.get('/v1/sessions/:id/messages', async (request) => {
+      const query = request.query as Record<string, string | undefined>;
+      const beforeSeq = query.beforeSeq !== undefined ? Number(query.beforeSeq) : null;
+      const roles = typeof query.roles === 'string'
+        ? new Set(query.roles.split(','))
+        : typeof query.role === 'string'
+          ? new Set([query.role])
+          : null;
+      let rows = transcript.filter((row) => (beforeSeq === null || row.seq < beforeSeq)
+        && (roles === null || roles.has(row.messageRole)));
+      if (rows.length > 1 && query.roles === 'user') rows = rows.slice(-1);
+      return { messages: rows, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: resolveServerHttpBaseUrl() });
+    const replay = await vi.importActual<typeof import('@/session/replay/resolveReplaySeedDraft')>(
+      '@/session/replay/resolveReplaySeedDraft',
+    );
+    mocks.resolveReplaySeedDraft.mockImplementation(replay.resolveReplaySeedDraft);
+    mocks.readAgentNativeResumeRecord.mockResolvedValue(null);
+    mocks.writeAgentNativeResumeRecord.mockResolvedValue(undefined);
+    let metadataVersion = 4;
+    const metadata: Record<string, unknown> = {
+      path: root,
+      host: 'synthetic-host',
+      machineId: 'machine-1',
+      flavor: 'opencode',
+      opencodeSessionId: 'opencode-native-fallback',
+      permissionMode: 'default',
+      workspaceGitBaselineV1: baseline,
+    };
+    const raw = () => rawSession(metadata, { seq: 2, metadataVersion, path: root, encryptionMode: 'plain', active: false });
+    mocks.resolveSessionTransportContext.mockResolvedValue({
+      ok: true,
+      sessionId: SESSION_ID,
+      rawSession: raw(),
+      ctx: { encryptionKey: new Uint8Array(), encryptionVariant: 'dataKey' },
+      mode: 'plain',
+    });
+    mocks.waitForSessionIdle.mockResolvedValue({ ok: true, sessionId: SESSION_ID, idle: true, observedAt: 1 });
+    mocks.resolveTrustedSessionAttachmentLocalImagePaths.mockResolvedValue(new Set<string>());
+    mocks.fetchSessionByIdCompat.mockImplementation(async () => raw());
+    mocks.requestSessionStop.mockResolvedValue({ ok: true, sessionId: SESSION_ID, stopped: true });
+    mocks.enqueuePendingQueueV2MessageViaHttp.mockResolvedValue({ didWrite: true, terminal: false, suppressed: false });
+    mocks.requestInactiveSessionResume.mockResolvedValue({ ok: true });
+    mocks.bootstrapAccountSettingsContext.mockResolvedValue({ settings: {} });
+    mocks.commitSessionAgentTransitionCutover.mockImplementation(async (cutover: {
+      currentView: { metadataCiphertext: string };
+      divider: { localId: string; content: { t: 'plain'; v: { content: { data: Record<string, unknown> } } } };
+    }) => {
+      metadataVersion += 1;
+      const written = JSON.parse(cutover.currentView.metadataCiphertext) as Record<string, unknown>;
+      metadata.flavor = written.flavor;
+      metadata.claudeSessionId = written.claudeSessionId;
+      if (written.replaySeedV1) metadata.replaySeedV1 = written.replaySeedV1;
+      return { status: 'settled' as const, response: { ok: true as const, dividerSeq: 3 } };
+    });
+    try {
+      const result = await runSessionAgentTransition({
+        credentials,
+        request: request({
+          expectedCurrentAgentId: 'opencode',
+          selection: { v: 1, agentId: 'claude' },
+          input: { text: 'Return without a native record', localId: 'local-fallback-claude', meta: {} },
+        }),
+      });
+      expect(result).toEqual({ type: 'accepted', localId: 'local-fallback-claude' });
+      const cutover = mocks.commitSessionAgentTransitionCutover.mock.calls[0]?.[0];
+      const written = JSON.parse(cutover.currentView.metadataCiphertext) as Record<string, unknown>;
+      expect(written.flavor).toBe('claude');
+      expect(written.claudeSessionId).toBeUndefined();
+      const divider = readSessionAgentTransitionDividerV1({
+        localId: cutover.divider.localId,
+        event: cutover.divider.content.v.content.data,
+      });
+      expect(divider).not.toHaveProperty('returningAgentLastSeenSeqInclusive');
+      const seedText = (written.replaySeedV1 as { seedText: string }).seedText;
+      expect(seedText).toContain('Original full-prefix user goal');
+      expect(seedText).toContain('Original full-prefix assistant reply');
+      expect(seedText).toContain('- Handoff: same Happier session, now running under a different coding agent.');
+
+      // The native-missing boundary exposes the existing recovery action so the
+      // reader is offered a replay continuation instead of silent failure.
+      const { resolveFailedResumeNoticeAction } = await import('./agentNativeReturn');
+      const { markAgentNativeSessionMissing } = await import('./agentNativeSessionMissing');
+      const missing = new Error('synthetic native session missing');
+      markAgentNativeSessionMissing(missing);
+      expect(resolveFailedResumeNoticeAction(missing)).toEqual({
+        actionV1: { kind: 'continue_with_history' },
+      });
+      expect(resolveFailedResumeNoticeAction(new Error('synthetic auth failure'))).toEqual({});
+    } finally {
+      restoreHttp();
+      await app.close();
+    }
   });
 });

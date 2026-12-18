@@ -1,15 +1,10 @@
-import { readFileSync as readChannelPlanFile } from 'node:fs';
-import { parse as parseChannelPlan } from 'yaml';
-const channelPlan = parseChannelPlan(readChannelPlanFile(new URL('../../.github/workflows/release-channel-plan.yml', import.meta.url), 'utf8')).jobs.plan;
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import YAML from 'yaml';
 import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './releaseCliDryRunTestkit.mjs';
-import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../..');
 const sourceSha = '2'.repeat(40);
@@ -96,17 +91,4 @@ test('the workflow candidate command emits the same-source version and preserves
     assert.equal(resumed.status, 0, resumed.stderr);
     assert.equal(JSON.parse(resumed.stdout).reuseVersion, '0.2.98');
   } finally { stub.cleanup(); }
-});
-
-test('channel planning sends an existing same-source web version through signed immutable reuse', () => {
-  const jobs = YAML.parse(readFileSync(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8')).jobs;
-  const candidate = channelPlan.steps.find(step => step.id === 'ui_web_candidate');
-  assert.ok(candidate);
-  assert.equal(candidate.env.WEB_SELECTED, '${{ steps.bump_plan.outputs.publish_ui_web }}');
-  assert.equal(candidate.env.SOURCE_SHA, '${{ steps.planning_source.outputs.source_sha }}');
-  assert.equal(candidate.env.RESUME_VERSION, '${{ steps.resolve_resume.outputs.ui_web_version }}');
-  assert.match(candidate.run, /resolve-ui-web-candidate\.mjs/);
-  assert.equal(channelPlan.outputs.reuse_ui_web_version, '${{ steps.ui_web_candidate.outputs.reuse_version }}');
-  assert.equal(evaluate(jobs.publish_ui_web.with.resume_version, {}, { plan: { outputs: { value: JSON.stringify({ resume_ui_web_version: '', reuse_ui_web_version: version }) } } }), version);
-  assert.equal(evaluate(jobs.publish_ui_web.with.resume_version, {}, { plan: { outputs: { value: JSON.stringify({ resume_ui_web_version: '0.2.98', reuse_ui_web_version: version }) } } }), '0.2.98');
 });

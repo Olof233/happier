@@ -16,9 +16,11 @@ import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWr
 import { t } from '@/text';
 import { sync } from '@/sync/sync';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { runPushNotificationPermissionPriming } from '@/activity/notifications/permission/pushNotificationPermissionPriming';
 import { requestWebLocalNotificationPermission } from '@/activity/notifications/channels/sendWebLocalNotification';
+import { saveDesktopLocalExternalReminderEnabled } from './desktopLocalReminderPreferences';
 
 import {
     DEFAULT_NOTIFICATIONS_SETTINGS_V1,
@@ -58,6 +60,10 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     const showConnectedServiceQuotaNotifications = connectedServiceQuotaNotificationsEnabled;
     const showConnectedServiceNotificationTopics = showConnectedServiceAccountSwitchNotifications || showConnectedServiceQuotaNotifications;
     const isDesktopNotificationsSupported = React.useMemo(() => isTauriDesktop(), []);
+    const desktopLocalMode = isDesktopLocalMode();
+    const notificationsEnabled = desktopLocalMode
+        ? localSettings.desktopLocalNotificationsEnabled === true
+        : localSettings.localNotificationsEnabled !== false;
     const desktopNotificationPermission = useTauriNotificationPermissionDiagnostics(isDesktopNotificationsSupported);
 
     const notificationsRaw = isRecord(settings) ? settings.notificationsSettingsV1 : undefined;
@@ -153,6 +159,34 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     const setLocalSetting = React.useCallback((delta: Record<string, boolean | ForegroundBehavior>) => {
         applyLocalSettings(delta);
     }, [applyLocalSettings]);
+
+    const [reminderSaveError, setReminderSaveError] = React.useState(false);
+    const reminderWriteSeqRef = React.useRef(0);
+    const reminderWriteQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+    const setDesktopLocalReminderEnabled = React.useCallback((enabled: boolean) => {
+        const seq = ++reminderWriteSeqRef.current;
+        setReminderSaveError(false);
+        // Turning off must take effect locally immediately even if the source sidecar cannot be
+        // reached; turning on commits the local switch only after the shared preference persisted.
+        if (!enabled) setLocalSetting({ desktopLocalNotificationsEnabled: false });
+        const run = reminderWriteQueueRef.current
+            .catch(() => undefined)
+            .then(async () => {
+                const saved = await saveDesktopLocalExternalReminderEnabled(enabled);
+                if (seq !== reminderWriteSeqRef.current) return;
+                if (saved) {
+                    if (enabled) setLocalSetting({ desktopLocalNotificationsEnabled: true });
+                } else {
+                    setLocalSetting({ desktopLocalNotificationsEnabled: false });
+                    setReminderSaveError(true);
+                }
+            });
+        reminderWriteQueueRef.current = run.catch(() => {
+            if (seq !== reminderWriteSeqRef.current) return;
+            setLocalSetting({ desktopLocalNotificationsEnabled: false });
+            setReminderSaveError(true);
+        });
+    }, [setLocalSetting]);
 
     const promptWebhookUrl = React.useCallback(async (defaultValue?: string) => {
         const raw = await Modal.prompt(
@@ -398,12 +432,16 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     icon={<Icon name="device-mobile" size={29} color={theme.colors.accent.blue} />}
                     rightElement={(
                         <Switch
-                            value={localSettings.localNotificationsEnabled !== false}
+                            value={notificationsEnabled}
                             onValueChange={(value) => {
                                 const enabled = Boolean(value);
+                                if (desktopLocalMode) {
+                                    setDesktopLocalReminderEnabled(enabled);
+                                    return;
+                                }
                                 setLocalSetting({ localNotificationsEnabled: enabled });
                                 // Browsers only show their permission prompt for a user gesture. The
-                                // desktop app requests permission from its own diagnostics row.
+                                // desktop app requests permission explicitly from its diagnostics row.
                                 if (enabled && !isDesktopNotificationsSupported) {
                                     fireAndForget(requestWebLocalNotificationPermission(), {
                                         tag: 'NotificationsSettingsView.requestWebLocalNotificationPermission',
@@ -421,7 +459,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     rightElement={(
                         <Switch
                             value={localSettings.localNotificationsShowReady !== false}
-                            disabled={localSettings.localNotificationsEnabled === false}
+                            disabled={!notificationsEnabled}
                             onValueChange={(value) => setLocalSetting({ localNotificationsShowReady: Boolean(value) })}
                         />
                     )}
@@ -434,7 +472,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     rightElement={(
                         <Switch
                             value={localSettings.localNotificationsShowReadyMessageText !== false}
-                            disabled={localSettings.localNotificationsEnabled === false || localSettings.localNotificationsShowReady === false}
+                            disabled={!notificationsEnabled || localSettings.localNotificationsShowReady === false}
                             onValueChange={(value) => setLocalSetting({ localNotificationsShowReadyMessageText: Boolean(value) })}
                         />
                     )}
@@ -447,7 +485,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     rightElement={(
                         <Switch
                             value={localSettings.localNotificationsShowRequestMessageText !== false}
-                            disabled={localSettings.localNotificationsEnabled === false || (localSettings.localNotificationsShowPendingPermissionRequests === false && localSettings.localNotificationsShowPendingUserActionRequests === false)}
+                            disabled={!notificationsEnabled || (localSettings.localNotificationsShowPendingPermissionRequests === false && localSettings.localNotificationsShowPendingUserActionRequests === false)}
                             onValueChange={(value) => setLocalSetting({ localNotificationsShowRequestMessageText: Boolean(value) })}
                         />
                     )}
@@ -460,7 +498,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     rightElement={(
                         <Switch
                             value={localSettings.localNotificationsShowPendingPermissionRequests !== false}
-                            disabled={localSettings.localNotificationsEnabled === false}
+                            disabled={!notificationsEnabled}
                             onValueChange={(value) => setLocalSetting({ localNotificationsShowPendingPermissionRequests: Boolean(value) })}
                         />
                     )}
@@ -473,12 +511,20 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     rightElement={(
                         <Switch
                             value={localSettings.localNotificationsShowPendingUserActionRequests !== false}
-                            disabled={localSettings.localNotificationsEnabled === false}
+                            disabled={!notificationsEnabled}
                             onValueChange={(value) => setLocalSetting({ localNotificationsShowPendingUserActionRequests: Boolean(value) })}
                         />
                     )}
                     showChevron={false}
                 />
+                {reminderSaveError && desktopLocalMode ? (
+                    <Item
+                        testID="settings-notifications-local-save-error"
+                        title={t('settingsExternalSources.unavailable')}
+                        icon={<Icon name="warning" size={29} color={theme.colors.status.error} />}
+                        mode="info"
+                    />
+                ) : null}
             </ItemGroup>
 
             {isDesktopNotificationsSupported ? (
@@ -499,6 +545,8 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 </ItemGroup>
             ) : null}
 
+            {!desktopLocalMode ? (
+                <>
             <ItemGroup
                 title={t('settingsNotifications.push.title')}
                 footer={t('settingsNotifications.push.footer')}
@@ -912,6 +960,9 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 />
             </ItemGroup>
 
+                </>
+            ) : null}
+
             <ItemGroup
                 title={t('settingsNotifications.foregroundBehavior.title')}
                 footer={t('settingsNotifications.foregroundBehavior.footer')}
@@ -921,7 +972,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     subtitle={t('settingsNotifications.foregroundBehavior.fullDescription')}
                     icon={<Icon name="speaker-high" size={29} color={theme.colors.accent.blue} />}
                     selected={localSettings.localNotificationsForegroundBehavior === 'full'}
-                    disabled={localSettings.localNotificationsEnabled === false}
+                    disabled={!notificationsEnabled}
                     onPress={() => setLocalSetting({ localNotificationsForegroundBehavior: 'full' })}
                     showChevron={false}
                 />
@@ -930,7 +981,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     subtitle={t('settingsNotifications.foregroundBehavior.silentDescription')}
                     icon={<Icon name="speaker-slash" size={29} color={theme.colors.accent.blue} />}
                     selected={localSettings.localNotificationsForegroundBehavior === 'silent'}
-                    disabled={localSettings.localNotificationsEnabled === false}
+                    disabled={!notificationsEnabled}
                     onPress={() => setLocalSetting({ localNotificationsForegroundBehavior: 'silent' })}
                     showChevron={false}
                 />
@@ -939,7 +990,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     subtitle={t('settingsNotifications.foregroundBehavior.offDescription')}
                     icon={<Icon name="bell-slash" size={29} color={theme.colors.accent.blue} />}
                     selected={localSettings.localNotificationsForegroundBehavior === 'off'}
-                    disabled={localSettings.localNotificationsEnabled === false}
+                    disabled={!notificationsEnabled}
                     onPress={() => setLocalSetting({ localNotificationsForegroundBehavior: 'off' })}
                     showChevron={false}
                 />

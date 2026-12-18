@@ -4,8 +4,10 @@ import { PET_COMPANION_OVERLAY_SPRITE_WIDTH } from '@/components/pets/render/pet
 
 import {
     normalizePetCompanionSizeScale,
+    normalizePetCompanionWidthPx,
     PET_COMPANION_SIZE_SCALE_MAX,
     PET_COMPANION_SIZE_SCALE_MIN,
+    resolvePetCompanionSizeScaleFromWidthPx,
 } from './companionSizeScale';
 import {
     normalizePetCompanionAnimationSpeed,
@@ -24,13 +26,22 @@ export const LEGACY_S0_PET_WIDTH_MAX_PX = 224;
 export const LEGACY_S0_PET_WIDTH_DEFAULT_PX = 112;
 export const LEGACY_S0_PET_WIDTH_BASE_PX = PET_COMPANION_OVERLAY_SPRITE_WIDTH;
 
+/** Preserve a SourcePet actual pixel width without clipping large 80–224px selections. */
+export function resolveLegacyPetWidthPxToCompanionWidthPx(widthPx: unknown): number {
+    if (typeof widthPx !== 'number' || !Number.isFinite(widthPx)) {
+        return normalizePetCompanionWidthPx(LEGACY_S0_PET_WIDTH_DEFAULT_PX);
+    }
+    const clamped = Math.min(LEGACY_S0_PET_WIDTH_MAX_PX, Math.max(LEGACY_S0_PET_WIDTH_MIN_PX, widthPx));
+    return normalizePetCompanionWidthPx(clamped);
+}
+
 /** Convert a SourcePet pixel width into the nearest 5% Happier companion size scale. */
 export function resolveLegacyPetWidthPxToCompanionSizeScale(widthPx: unknown): number {
     if (typeof widthPx !== 'number' || !Number.isFinite(widthPx)) {
         return normalizePetCompanionSizeScale(LEGACY_S0_PET_WIDTH_DEFAULT_PX / LEGACY_S0_PET_WIDTH_BASE_PX);
     }
     const clamped = Math.min(LEGACY_S0_PET_WIDTH_MAX_PX, Math.max(LEGACY_S0_PET_WIDTH_MIN_PX, widthPx));
-    return normalizePetCompanionSizeScale(clamped / LEGACY_S0_PET_WIDTH_BASE_PX);
+    return resolvePetCompanionSizeScaleFromWidthPx(normalizePetCompanionWidthPx(clamped));
 }
 
 export function resolveLegacyPetWidthPxToCompanionSizeScalePercent(widthPx: unknown): number {
@@ -118,6 +129,7 @@ export function mapLegacyOverlayPosition(input: Readonly<{
 }
 
 export type LegacySourcePetLocalSettingsPatch = Readonly<{
+    petsCompanionWidthPx?: number;
     petsCompanionSizeScale?: number;
     desktopPetOverlayCapsuleOpacity?: number;
     petsAnimationSpeeds?: PetCompanionAnimationSpeeds;
@@ -138,6 +150,7 @@ export function buildLegacySourcePetLocalSettingsPatch(
         ? input as Record<string, unknown>
         : {};
     const patch: {
+        petsCompanionWidthPx?: number;
         petsCompanionSizeScale?: number;
         desktopPetOverlayCapsuleOpacity?: number;
         petsAnimationSpeeds?: PetCompanionAnimationSpeeds;
@@ -146,6 +159,7 @@ export function buildLegacySourcePetLocalSettingsPatch(
         desktopPetOverlayOffset?: { x: number; y: number };
     } = {};
     if (typeof source.width === 'number' && Number.isFinite(source.width)) {
+        patch.petsCompanionWidthPx = resolveLegacyPetWidthPxToCompanionWidthPx(source.width);
         patch.petsCompanionSizeScale = resolveLegacyPetWidthPxToCompanionSizeScale(source.width);
     }
     if (typeof source.capsuleOpacity === 'number' && Number.isFinite(source.capsuleOpacity)) {

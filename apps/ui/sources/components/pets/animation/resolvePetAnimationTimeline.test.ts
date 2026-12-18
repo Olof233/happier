@@ -54,6 +54,38 @@ describe('resolvePetAnimationTimeline', () => {
         })).toMatchObject({ state: 'idle', row: 0, frame: 0 });
     });
 
+    it('keeps the running thinking row looping continuously past three loops', () => {
+        const running = rowTotalDurationMs('running');
+
+        for (const speed of [0.25, 1, 3]) {
+            const scaledLoopMs = running / speed;
+            expect(resolvePetAnimationTimeline({
+                state: 'running',
+                elapsedMs: scaledLoopMs * 100 + 120 / speed,
+                reducedMotion: false,
+                animationSpeeds: { running: speed },
+            })).toMatchObject({ state: 'running', row: 7, frame: 1 });
+        }
+    });
+
+    it('continues idle playback with any time remaining after an action window', () => {
+        const actionWindowMs = rowTotalDurationMs('jumping') * PET_ACTION_LOOP_COUNT / 2;
+        const idleFirstFrameMs = 280 * PET_IDLE_DURATION_MULTIPLIER;
+
+        expect(resolvePetAnimationTimeline({
+            state: 'jumping',
+            elapsedMs: actionWindowMs,
+            reducedMotion: false,
+            animationSpeeds: { idle: 1, jumping: 2 },
+        })).toMatchObject({ state: 'idle', row: 0, frame: 0 });
+        expect(resolvePetAnimationTimeline({
+            state: 'jumping',
+            elapsedMs: actionWindowMs + idleFirstFrameMs + 1,
+            reducedMotion: false,
+            animationSpeeds: { idle: 1, jumping: 2 },
+        })).toMatchObject({ state: 'idle', row: 0, frame: 1 });
+    });
+
     it('keeps reduced motion on the requested state still frame', () => {
         expect(resolvePetAnimationTimeline({
             state: 'failed',

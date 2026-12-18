@@ -1,5 +1,48 @@
 // @ts-check
 
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, createReadStream, openSync } from 'node:fs';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+export async function fileSha256(filePath) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/** @param {string[]} args @param {{env: Record<string, string>; timeoutMs: number}} options */
+export async function runReleaseAssetUpload(args, { env, timeoutMs }) {
+  try {
+    await exec('gh', args, { env: { ...process.env, ...env }, encoding: 'utf8', timeout: timeoutMs });
+  } catch (error) {
+    // execFile reports its own timeout as a killed child, while execFileSync uses ETIMEDOUT.
+    const failure = /** @type {NodeJS.ErrnoException & { killed?: boolean; signal?: string }} */ (error);
+    if (failure.killed && failure.signal === 'SIGTERM' && failure.code === null) {
+      failure.code = 'ETIMEDOUT';
+    }
+    throw failure;
+  }
+}
+
+/**
+ * Drain all started uploads before failing the batch, leaving a resumable draft.
+ * @template T
+ * @param {T[]} assets
+ * @param {(asset: T) => Promise<void>} upload
+ */
+export async function uploadReleaseAssets(assets, upload) {
+  const concurrency = 4;
+  for (let offset = 0; offset < assets.length; offset += concurrency) {
+    const results = await Promise.allSettled(assets.slice(offset, offset + concurrency).map(upload));
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+  }
+}
+
 /** @param {string} name @param {number} defaultValue */
 function readPositiveIntegerEnv(name, defaultValue) {
   const raw = String(process.env[name] ?? '').trim();
@@ -32,8 +75,19 @@ export function formatExecError(error) {
 }
 
 /** @param {unknown} error */
+export function readReleaseHttpStatus(error) {
+  // Read gh's response diagnostic, since the command in error.message can include release notes.
+  const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr ?? '') : '';
+  const status = stderr.match(/\bHTTP(?:\/\S+)?[\s:]+([1-5]\d{2})\b/i)?.[1];
+  return status ? Number(status) : undefined;
+}
+
+/** @param {unknown} error */
 export function isTransientReleaseTransportError(error) {
+  if (error instanceof Error && 'code' in error && error.code === 'ETIMEDOUT') return true;
   const raw = formatExecError(error);
+  const status = readReleaseHttpStatus(error);
+  if (status === 502 || status === 503 || status === 504) return true;
   return /error connecting to (?:api\.)?uploads\.github\.com|REFUSED_STREAM|ETIMEDOUT|ECONNRESET|connection reset by peer|socket hang up|Service Unavailable|\bHTTP(?:\/\S+)?[\s:]+50[234]\b/i.test(raw);
 }
 
@@ -75,4 +129,25 @@ export async function downloadReleaseAssetWithRetry({ name, policy = resolveRele
 /** @param {unknown} error */
 export function isAlreadyUploadedReleaseAssetError(error) {
   return /already exists/i.test(formatExecError(error));
+}
+
+/** @param {{ repo: string; asset: { id: string; name: string }; destination: string; env: Record<string, string>; dryRun?: boolean; policy?: ReturnType<typeof resolveReleaseAssetTransferPolicy> }} input */
+export async function downloadReleaseAssetById({ repo, asset, destination, env, dryRun, policy }) {
+  const args = ['api', `repos/${repo}/releases/assets/${asset.id}`, '-H', 'Accept: application/octet-stream'];
+  if (dryRun) {
+    console.log(`[dry-run] gh ${args.join(' ')}`);
+    return;
+  }
+  await downloadReleaseAssetWithRetry({
+    name: `${asset.name} (asset ${asset.id})`,
+    policy,
+    download: (timeoutMs) => {
+      const output = openSync(destination, 'w');
+      try {
+        execFileSync('gh', args, { env: { ...process.env, ...env }, stdio: ['ignore', output, 'pipe'], timeout: timeoutMs });
+      } finally {
+        closeSync(output);
+      }
+    },
+  });
 }

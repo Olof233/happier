@@ -1690,6 +1690,61 @@ describe('Session', () => {
     }
   });
 
+  it('publishes the SDK identity when the native transcript flushes just after turn completion', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-claude-sdk-identity-delayed-flush-'));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', root);
+    const id = 'sdk-delayed-flush';
+    const transcriptPath = join(root, 'projects', 'delayed-flush-project', `${id}.jsonl`);
+    mkdirSync(join(root, 'projects', 'delayed-flush-project'), { recursive: true });
+    let metadata = createMetadataStub({ machineId: 'machine', flavor: 'claude' });
+    const client = createSessionClientStub({ updateMetadata: async updater => { metadata = updater(metadata); } });
+    const session = createSession(client);
+    let finish!: () => void;
+    const done = new Promise<null>(resolve => { finish = () => resolve(null); });
+    let sent = false;
+    let delayedWrite: ReturnType<typeof setTimeout> | undefined;
+    const createQuery = (() => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'system', subtype: 'init', session_id: id };
+        yield { type: 'result', subtype: 'success', session_id: id, result: 'done' };
+        delayedWrite = setTimeout(() => {
+          writeFileSync(transcriptPath, `${[
+            { type: 'user', sessionId: id, message: { role: 'user', content: 'hello' } },
+            { type: 'assistant', sessionId: id, message: { role: 'assistant', content: 'done' } },
+          ].map(row => JSON.stringify(row)).join('\n')}\n`);
+        }, 40);
+        await done;
+      },
+      close() { finish(); },
+    })) as unknown as NonNullable<Parameters<typeof claudeRemoteAgentSdk>[0]['createQuery']>;
+    try {
+      await claudeRemoteAgentSdk({
+        sessionId: null, transcriptPath: null, path: '/tmp', claudeExecutablePath: '/tmp/claude',
+        nextMessage: async () => {
+          if (sent) return done;
+          sent = true;
+          return { message: 'hello', mode: { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true } };
+        },
+        canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+        isAborted: () => false, onMessage: () => {}, onReady: finish,
+        onSessionFound: (sessionId, data) => session.onSessionFound(sessionId, {
+          ...(data ?? {}),
+          transcript_path: transcriptPath,
+          transcriptPath,
+        }),
+        createQuery,
+      });
+      await session.drainCriticalMetadataWrites({ timeoutMs: 500 });
+      expect(metadata.claudeSessionId).toBe(id);
+      expect(metadata.claudeTranscriptPath).toBe(transcriptPath);
+    } finally {
+      if (delayedWrite) clearTimeout(delayedWrite);
+      finish();
+      session.cleanup();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(Boolean(process.env.HAPPIER_TEST_NATIVE_CLAUDE_PATH))('publishes the actual native SDK identity after a completed first turn for inactive resume', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-native-session-identity-'));
     const boundary = await startAnthropicSseBoundary();

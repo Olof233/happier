@@ -1,6 +1,6 @@
 {
   "name": "@happier-dev/cli",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "description": "Mobile and Web client for Claude Code and Codex",
   "author": "Leeroy Brun <leeroy.brun@gmail.com>",
   "license": "MIT",
@@ -118,6 +118,7 @@
     "prepublishOnly": "$npm_execpath run build && $npm_execpath test",
     "release": "$npm_execpath install && release-it",
     "build:shared": "node scripts/buildSharedDeps.mjs",
+    "build:sourcepet-local-sidecar": "node scripts/buildSourcepetLocalSidecar.mjs",
     "prepare:declarations": "node scripts/buildSharedDeps.mjs --declarations",
     "pretypecheck": "yarn -s prepare:declarations",
     "prebuild": "yarn -s build:shared",

@@ -10,7 +10,7 @@ import {
 import type { PetDiscoveryRoot } from './resolveCodexPetRoots';
 import { createPetSourceKey } from './createPetSourceKey';
 import type { PetPackageDiscoveryCacheEntry } from './petPackageDiscoveryCache';
-import { validatePetPackage } from '../validation/validatePetPackage';
+import { validatePetPackageWithLegacySourcePet } from '../validation/validatePetPackageWithLegacySourcePet';
 
 type PetPackageValidator = (input: Readonly<{ packagePath: string; signal?: AbortSignal }>) => Promise<PetPackageValidationResultV1>;
 
@@ -96,7 +96,7 @@ export async function discoverCodexPets(input: Readonly<{
   const maxPetsPerRoot = input.maxPetsPerRoot ?? PET_DISCOVERY_LIMITS_V1.maxPetsPerRoot;
   const maxDiscoveryWallClockMs = input.maxDiscoveryWallClockMs ?? PET_DISCOVERY_LIMITS_V1.maxDiscoveryWallClockMs;
   const nowMs = input.nowMs ?? Date.now;
-  const packageValidator = input.validatePackage ?? validatePetPackage;
+  const packageValidator = input.validatePackage ?? validatePetPackageWithLegacySourcePet;
   const startedAt = nowMs();
   const pets: PetPackageDiscoveryCacheEntry[] = [];
   const diagnostics: PetDiscoveryDiagnosticV1[] = [];

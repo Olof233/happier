@@ -25,6 +25,7 @@ type NativeSkiaDataSource = string | number | Uint8Array | null | undefined;
 export type PetSpriteProps = Readonly<{
     frame: ResolvedPetAnimationFrame;
     spritesheetSource?: ImageProps['source'];
+    atlasHeight?: number;
     scale?: number;
     testID?: string;
     style?: StyleProp<ViewStyle>;
@@ -53,6 +54,11 @@ export function PetSprite(props: PetSpriteProps): React.ReactElement {
     const scale = resolveScale(props.scale);
     const width = props.frame.cellWidth * scale;
     const height = props.frame.cellHeight * scale;
+    const atlasHeight = typeof props.atlasHeight === 'number'
+        && Number.isFinite(props.atlasHeight)
+        && props.atlasHeight >= PET_ATLAS_V1.height
+        ? props.atlasHeight
+        : PET_ATLAS_V1.height;
     const image = useImage(resolveSkiaDataSource(props.spritesheetSource));
     const rootStyle = {
         width,
@@ -78,7 +84,7 @@ export function PetSprite(props: PetSpriteProps): React.ReactElement {
                             x={-(props.frame.frame * props.frame.cellWidth * scale)}
                             y={-(props.frame.row * props.frame.cellHeight * scale)}
                             width={PET_ATLAS_V1.width * scale}
-                            height={PET_ATLAS_V1.height * scale}
+                            height={atlasHeight * scale}
                             sampling={NEAREST_NEIGHBOR_SAMPLING}
                         />
                     </Group>

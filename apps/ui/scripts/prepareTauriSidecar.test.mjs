@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   ensureTauriWatcherIgnoreFile,
-  ensureTauriSidecarEntrypointFile,
-  ensureTauriSidecarRuntimeFiles,
   resolveBunTargetForTauriBuildEnv,
   resolveTauriWatcherIgnoreContent,
 } from './prepareTauriSidecar.mjs';
@@ -31,7 +29,7 @@ test('falls back to TARGET when the Tauri env target triple is not present', () 
   );
 });
 
-test('returns null for unsupported target triples so the bootstrap build can fall back to host resolution', () => {
+test('returns null for unsupported target triples so the local sidecar build can fall back to host resolution', () => {
   assert.equal(
     resolveBunTargetForTauriBuildEnv({
       TAURI_ENV_TARGET_TRIPLE: 'armv7-linux-androideabi',
@@ -40,18 +38,10 @@ test('returns null for unsupported target triples so the bootstrap build can fal
   );
 });
 
-test('prepareTauriSidecar builds app workspace dependencies before compiling hsetup', async () => {
+test('prepareTauriSidecar builds only the local source sidecar and never the legacy hsetup binary', async () => {
   const calls = [];
   const ensureWorkspacePackagesBuiltForComponent = async (componentDir, options) => {
     calls.push(['ensure', componentDir, options]);
-  };
-  const ensureTauriSidecarRuntimeFilesImpl = async (options) => {
-    calls.push(['runtime', options]);
-    return [];
-  };
-  const ensureTauriSidecarEntrypointFileImpl = async (options) => {
-    calls.push(['entrypoint', options]);
-    return join(options.srcTauriDir, 'binaries', 'hsetup.js');
   };
   const spawnSyncImpl = (command, args, options) => {
     calls.push(['spawn', command, args, options]);
@@ -63,29 +53,23 @@ test('prepareTauriSidecar builds app workspace dependencies before compiling hse
   const result = await prepareTauriSidecar({
     env: { TAURI_ENV_TARGET_TRIPLE: 'aarch64-apple-darwin' },
     ensureWorkspacePackagesBuiltForComponent,
-    ensureTauriSidecarRuntimeFilesImpl,
-    ensureTauriSidecarEntrypointFileImpl,
     spawnSyncImpl,
   });
 
   assert.equal(result, 0);
-  assert.equal(calls[0][0], 'ensure');
+  assert.equal(calls.length, 3);
   assert.match(String(calls[0][1]), /apps\/ui$/);
-  assert.equal(calls[1][0], 'ensure');
-  assert.match(String(calls[1][1]), /apps\/bootstrap$/);
+  assert.match(String(calls[1][1]), /apps\/cli$/);
   assert.equal(calls[2][0], 'spawn');
   assert.equal(calls[2][1], 'yarn');
-  assert.deepEqual(calls[2][2], ['-s', 'workspace', '@happier-dev/bootstrap', 'build:binary']);
+  assert.deepEqual(calls[2][2], ['-s', 'workspace', '@happier-dev/cli', 'build:sourcepet-local-sidecar']);
   assert.equal(calls[2][3].env.HAPPIER_BUN_TARGET, 'bun-darwin-arm64');
-  assert.equal(calls[3][0], 'runtime');
-  assert.equal(calls[4][0], 'entrypoint');
+  assert.equal(JSON.stringify(calls).includes('bootstrap'), false);
+  assert.equal(JSON.stringify(calls).includes('hsetup'), false);
 });
 
 test('prepareTauriSidecar invokes Yarn via a Windows-safe shell so yarn.cmd can be resolved', async () => {
   const calls = [];
-  const ensureWorkspacePackagesBuiltForComponent = async () => {};
-  const ensureTauriSidecarRuntimeFilesImpl = async () => [];
-  const ensureTauriSidecarEntrypointFileImpl = async (options) => join(options.srcTauriDir, 'binaries', 'hsetup.js');
   const spawnSyncImpl = (command, args, options) => {
     calls.push(['spawn', command, args, options]);
     return { status: 0 };
@@ -96,69 +80,14 @@ test('prepareTauriSidecar invokes Yarn via a Windows-safe shell so yarn.cmd can 
   await prepareTauriSidecar({
     env: {},
     platform: 'win32',
-    ensureWorkspacePackagesBuiltForComponent,
-    ensureTauriSidecarRuntimeFilesImpl,
-    ensureTauriSidecarEntrypointFileImpl,
+    ensureWorkspacePackagesBuiltForComponent: async () => {},
     spawnSyncImpl,
   });
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], 'spawn');
   assert.equal(calls[0][1], 'yarn');
-  assert.deepEqual(calls[0][2], ['-s', 'workspace', '@happier-dev/bootstrap', 'build:binary']);
+  assert.deepEqual(calls[0][2], ['-s', 'workspace', '@happier-dev/cli', 'build:sourcepet-local-sidecar']);
   assert.equal(calls[0][3].shell, true);
-});
-
-test('ensureTauriSidecarEntrypointFile copies the compiled hsetup JS companion next to the native wrapper', async () => {
-  const rootDir = await mkdtemp(join(tmpdir(), 'happier-tauri-sidecar-js-'));
-  const bootstrapDistBinDir = join(rootDir, 'bootstrap', 'dist', 'bin');
-  const srcTauriDir = join(rootDir, 'ui', 'src-tauri');
-  await mkdir(join(bootstrapDistBinDir), { recursive: true });
-  await mkdir(join(srcTauriDir), { recursive: true });
-
-  const sourcePath = join(bootstrapDistBinDir, 'hsetup.js');
-  const sourceContent = "export const runHsetupCli = () => 0;\n";
-  await writeFile(sourcePath, sourceContent, 'utf8');
-
-  const targetPath = await ensureTauriSidecarEntrypointFile({
-    srcTauriDir,
-    bootstrapDistBinDir,
-  });
-
-  assert.equal(targetPath, join(srcTauriDir, 'binaries', 'hsetup.js'));
-  assert.equal(await readFile(targetPath, 'utf8'), sourceContent);
-});
-
-test('ensureTauriSidecarRuntimeFiles mirrors the bootstrap runtime directories used by the sidecar wrapper', async () => {
-  const rootDir = await mkdtemp(join(tmpdir(), 'happier-tauri-sidecar-runtime-'));
-  const bootstrapDistDir = join(rootDir, 'bootstrap', 'dist');
-  const srcTauriDir = join(rootDir, 'ui', 'src-tauri');
-  await mkdir(join(bootstrapDistDir, 'systemTasks', 'kinds'), { recursive: true });
-  await mkdir(join(bootstrapDistDir, 'ssh'), { recursive: true });
-  await mkdir(join(bootstrapDistDir, 'integrations', 'tailscale'), { recursive: true });
-  await mkdir(join(srcTauriDir), { recursive: true });
-
-  await writeFile(join(bootstrapDistDir, 'systemTasks', 'registry.js'), 'export const registry = 1;\n', 'utf8');
-  await writeFile(join(bootstrapDistDir, 'systemTasks', 'remoteSshBootstrapTasks.js'), 'export const runner = 1;\n', 'utf8');
-  await writeFile(join(bootstrapDistDir, 'systemTasks', 'kinds', 'setupThisComputer.js'), 'export const setup = 1;\n', 'utf8');
-  await writeFile(join(bootstrapDistDir, 'ssh', 'index.js'), 'export const ssh = 1;\n', 'utf8');
-  await writeFile(join(bootstrapDistDir, 'integrations', 'tailscale', 'ensureTailscaleInstalled.js'), 'export const tailscale = 1;\n', 'utf8');
-
-  const copied = await ensureTauriSidecarRuntimeFiles({
-    srcTauriDir,
-    bootstrapDistDir,
-  });
-
-  assert.deepEqual(copied.sort(), [
-    join(srcTauriDir, 'integrations', 'tailscale'),
-    join(srcTauriDir, 'ssh'),
-    join(srcTauriDir, 'systemTasks'),
-  ].sort());
-  assert.equal(await readFile(join(srcTauriDir, 'systemTasks', 'registry.js'), 'utf8'), 'export const registry = 1;\n');
-  assert.equal(await readFile(join(srcTauriDir, 'systemTasks', 'remoteSshBootstrapTasks.js'), 'utf8'), 'export const runner = 1;\n');
-  assert.equal(await readFile(join(srcTauriDir, 'systemTasks', 'kinds', 'setupThisComputer.js'), 'utf8'), 'export const setup = 1;\n');
-  assert.equal(await readFile(join(srcTauriDir, 'ssh', 'index.js'), 'utf8'), 'export const ssh = 1;\n');
-  assert.equal(await readFile(join(srcTauriDir, 'integrations', 'tailscale', 'ensureTailscaleInstalled.js'), 'utf8'), 'export const tailscale = 1;\n');
 });
 
 test('prepareTauriSidecar propagates spawn errors', async () => {
@@ -170,6 +99,16 @@ test('prepareTauriSidecar propagates spawn errors', async () => {
     ensureWorkspacePackagesBuiltForComponent: async () => {},
     spawnSyncImpl: () => ({ error: boom }),
   }), /spawn failed/);
+});
+
+test('prepareTauriSidecar stops when the local sidecar build fails', async () => {
+  const { prepareTauriSidecar } = await import('./prepareTauriSidecar.mjs');
+  const status = await prepareTauriSidecar({
+    env: {},
+    ensureWorkspacePackagesBuiltForComponent: async () => {},
+    spawnSyncImpl: () => ({ status: 7 }),
+  });
+  assert.equal(status, 7);
 });
 
 test('ensureTauriWatcherIgnoreFile adds the Tauri sidecar binaries directory to the ignore file', async () => {

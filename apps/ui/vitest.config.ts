@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config'
-import { resolve } from 'node:path'
-import { existsSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating'
 
@@ -92,6 +94,50 @@ const expoNodeModuleStubsPlugin = {
             ?? resolveAgentsWorkspaceSource(id)
             ?? resolveConnectionSupervisorWorkspaceSource(id)
             ?? resolveExpoNodeModuleStub(id, importer);
+    },
+};
+
+function resolvePackageEsmEntry(fromEntry: string, packageName: string): string {
+    const cjsEntry = createRequire(fromEntry).resolve(packageName);
+    let directory = dirname(cjsEntry);
+    for (;;) {
+        const manifestPath = join(directory, 'package.json');
+        if (existsSync(manifestPath)) {
+            try {
+                const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { name?: string; module?: string };
+                if (manifest.name === packageName) {
+                    return typeof manifest.module === 'string' && manifest.module.trim()
+                        ? resolve(directory, manifest.module)
+                        : cjsEntry;
+                }
+            } catch {
+                // Continue walking toward the package root.
+            }
+        }
+        const parent = dirname(directory);
+        if (parent === directory) return cjsEntry;
+        directory = parent;
+    }
+}
+
+const uiManifestPath = fileURLToPath(new URL('./package.json', import.meta.url));
+const elevenLabsClientEntry = createRequire(uiManifestPath).resolve('@elevenlabs/client');
+const elevenLabsLiveKitEntry = resolvePackageEsmEntry(elevenLabsClientEntry, 'livekit-client');
+
+// @elevenlabs/client pins a compatible LiveKit runtime in its dependency tree. Resolve its
+// import and the matching voice test import to that one ESM module so the Room boundary mock
+// replaces the transport used by the SDK without affecting non-voice tests.
+const elevenLabsLiveKitBoundaryPlugin = {
+    name: 'happier-vitest-elevenlabs-livekit-boundary',
+    enforce: 'pre' as const,
+    resolveId(id: string, importer?: string) {
+        if (id !== 'livekit-client') return null;
+        const normalizedImporter = String(importer ?? '').replace(/\\/g, '/');
+        if (!/(?:^|\/)@elevenlabs\/client\//.test(normalizedImporter)
+            && !normalizedImporter.endsWith('/sources/realtime/elevenlabs/elevenLabsNativeSdk.spec.ts')) {
+            return null;
+        }
+        return elevenLabsLiveKitEntry;
     },
 };
 
@@ -237,5 +283,5 @@ export default defineConfig({
             { find: '@', replacement: resolve('./sources') },
         ],
     },
-    plugins: [expoNodeModuleStubsPlugin],
+    plugins: [expoNodeModuleStubsPlugin, elevenLabsLiveKitBoundaryPlugin],
 })

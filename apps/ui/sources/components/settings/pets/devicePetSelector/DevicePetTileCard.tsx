@@ -152,6 +152,7 @@ function DaemonPetPreview(props: Readonly<{
                 <PetSprite
                     frame={previewFrame}
                     spritesheetSource={spritesheet.source}
+                    atlasHeight={spritesheet.atlasHeight}
                     scale={props.previewScale}
                 />
             ) : (

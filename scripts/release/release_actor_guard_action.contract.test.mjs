@@ -85,31 +85,23 @@ test('release actor admission restricts the Actions bot to schedule and admits t
   }
 });
 
-test('guarded release dispatches use an Actions-write release App installation token', async () => {
-  for (const [file, jobId, target] of [
-    ['release-channel.yml', 'ios_testflight', 'build-ui-mobile-local.yml'],
-    ['release-channel.yml', 'publish_ui_desktop', 'build-tauri.yml'],
-    ['build-ui-mobile-local.yml', 'dispatch_testflight_reconciliation', 'dispatch-testflight-reconciliation.mjs'],
-    ['publish-ui-mobile-dev.yml', 'dispatch_testflight_reconciliation', 'dispatch-testflight-reconciliation.mjs'],
-  ]) {
-    const workflow = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/workflows', file), 'utf8'));
-    const job = workflow.jobs[jobId];
-    const dispatch = job?.steps.find(step => step.run?.includes(target));
-    assert.ok(dispatch, `${file}/${jobId} must dispatch ${target}`);
-    const match = /^\$\{\{ steps\.(\w+)\.outputs\.token \}\}$/.exec(dispatch.env.GH_TOKEN);
-    assert.ok(match, `${file}/${jobId} must pass an installation token`);
-    if (target === 'dispatch-testflight-reconciliation.mjs') {
-      assert.ok(job.steps.some(step => step.uses?.startsWith('actions/download-artifact@')));
-      assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@'))?.with.ref,
-        '${{ job.workflow_sha }}', 'dispatch must run control bytes on a clean runner');
-    }
-    const mint = job.steps.find(step => step.id === match[1]);
-    assert.ok(mint?.uses?.startsWith('actions/create-github-app-token@'));
-    assert.equal(mint.with['permission-actions'], 'write');
-    assert.equal(mint.with['app-id'], '${{ secrets.RELEASE_BOT_APP_ID }}');
-    assert.equal(job.environment, 'release-shared');
-    assert.ok(job.steps.indexOf(mint) < job.steps.indexOf(dispatch));
+test('the hosted release coordinator receives the release App credentials for node dispatch', () => {
+  const coordinator = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+  const run = coordinator.jobs.coordinator.steps.find(step => step.run?.includes('release --run hosted'));
+  assert.equal(run.env.RELEASE_BOT_APP_ID, '${{ secrets.RELEASE_BOT_APP_ID }}');
+  assert.equal(run.env.RELEASE_BOT_PRIVATE_KEY, '${{ secrets.RELEASE_BOT_PRIVATE_KEY }}');
+});
+
+test('release jobs reading environment-only App credentials use release-shared', () => {
+  const workflow = YAML.parse(fs.readFileSync(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
+  const consumers = [];
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    const values = [job.env, job.secrets, ...((job.steps ?? []).flatMap(step => [step.env, step.with, step.run]))];
+    if (!values.some(value => /secrets\.(?:RELEASE_BOT_APP_ID|RELEASE_BOT_PRIVATE_KEY)\b/u.test(JSON.stringify(value)))) continue;
+    consumers.push(id);
+    assert.equal(job.environment?.name ?? job.environment, 'release-shared', id);
   }
+  assert.ok(consumers.includes('coordinator'));
 });
 
 test('every workflow dispatch step authenticates with a release App installation token', () => {

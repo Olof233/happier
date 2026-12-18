@@ -39,8 +39,10 @@ export async function resolveAuthorizedReleaseSource(params) {
   if (FULL_SHA.test(sourceRef) || authorizedSha) {
     const exactSha = authorizedSha || sourceRef;
     try {
-      // Equality-only publishing/recovery callers retain their shallow fetch.
-      git(repoRoot, ['fetch', '--no-tags', ...(params.allowSourceAncestor === true ? [] : ['--depth=1']), remoteUrl, exactSha]);
+      // Keep the full graph in coordinator checkouts for release planning. Shallow
+      // workers only deepen if the admitted source differs from the observed branch tip.
+      const shallow = params.allowSourceAncestor !== true || git(repoRoot, ['rev-parse', '--is-shallow-repository']) === 'true';
+      git(repoRoot, ['fetch', '--no-tags', ...(shallow ? ['--depth=1'] : []), remoteUrl, exactSha]);
     } catch {
       throw new Error(`Exact authorized release source SHA was not found in the target repository: ${exactSha}`);
     }
@@ -48,7 +50,7 @@ export async function resolveAuthorizedReleaseSource(params) {
     if (fetched !== exactSha) throw new Error('Fetched release source SHA did not match the authorized input');
     if (authorizedSha && sourceRef && sourceRef !== authorizedSha) {
       const resolvedRef = await resolveAuthorizedReleaseSource({ repoRoot, remoteUrl, sourceRef });
-      if (resolvedRef.kind === 'branch' && params.allowSourceAncestor === true) {
+      if (resolvedRef.sha !== exactSha && resolvedRef.kind === 'branch' && params.allowSourceAncestor === true) {
         // Fetch the observed tip's history, not the moving branch name. Workflow
         // control checkouts are shallow; ancestry needs the complete graph.
         const shallow = git(repoRoot, ['rev-parse', '--is-shallow-repository']) === 'true';

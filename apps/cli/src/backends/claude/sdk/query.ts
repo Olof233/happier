@@ -329,7 +329,7 @@ export function query(config: {
               }),
 	            executableArgs = [],
 	            maxTurns,
-	            pathToClaudeCodeExecutable = getDefaultClaudeCodePath(),
+	            pathToClaudeCodeExecutable,
 	            permissionMode = 'default',
 	            forcePermissionMode = false,
 	            continue: continueConversation,
@@ -347,7 +347,9 @@ export function query(config: {
 	    } = config
 
     const envOverlay = env ?? {}
-    const isCommandOnly = pathToClaudeCodeExecutable === 'claude'
+    const resolvedClaudePath = pathToClaudeCodeExecutable
+        ?? getDefaultClaudeCodePath({ ...process.env, ...envOverlay })
+    const isCommandOnly = resolvedClaudePath === 'claude'
     const baseEnv = isCommandOnly ? getCleanEnv() : process.env
     const spawnEnv = prepareClaudeSubprocessEnv({ baseEnv, envOverlay })
 
@@ -407,8 +409,8 @@ export function query(config: {
     // - If it's a .js/.cjs file → spawn the resolved JS runtime with [path, ...args]
     // - If it's just 'claude' command → resolve + wrap on Windows (PATHEXT .cmd/.bat)
     // - If it's a full path to binary → spawn(path, args)
-    const isJsFile = pathToClaudeCodeExecutable.endsWith('.js') || pathToClaudeCodeExecutable.endsWith('.cjs')
-    const isFirstPartyWrapper = pathToClaudeCodeExecutable === resolveCliRuntimeAssetPath('scripts', 'claude_remote_launcher.cjs')
+    const isJsFile = resolvedClaudePath.endsWith('.js') || resolvedClaudePath.endsWith('.cjs')
+    const isFirstPartyWrapper = resolvedClaudePath === resolveCliRuntimeAssetPath('scripts', 'claude_remote_launcher.cjs')
     const isBunRuntime = typeof process.versions.bun === 'string'
     const resolvedExecutable =
       executable === 'node'
@@ -418,8 +420,8 @@ export function query(config: {
         : executable
 
     // Validate executable path (skip for command-only mode)
-    if (!isCommandOnly && !existsSync(pathToClaudeCodeExecutable)) {
-        throw new ReferenceError(`Claude Code executable not found at ${pathToClaudeCodeExecutable}. Is options.pathToClaudeCodeExecutable set?`)
+    if (!isCommandOnly && !existsSync(resolvedClaudePath)) {
+        throw new ReferenceError(`Claude Code executable not found at ${resolvedClaudePath}. Is options.pathToClaudeCodeExecutable set?`)
     }
 
     // Fail closed if no JavaScript runtime is available (binary-safe runtime contract)
@@ -427,9 +429,9 @@ export function query(config: {
         throw new ReferenceError(buildMissingJavaScriptRuntimeMessage('Claude Code'))
     }
 
-    const spawnCommand = isJsFile ? resolvedExecutable! : pathToClaudeCodeExecutable
+    const spawnCommand = isJsFile ? resolvedExecutable! : resolvedClaudePath
     const spawnArgs = isJsFile
-        ? [...executableArgs, pathToClaudeCodeExecutable, ...args]
+        ? [...executableArgs, resolvedClaudePath, ...args]
         : args
 
     // Spawn Claude Code process

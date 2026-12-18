@@ -193,6 +193,15 @@ export interface EventMessage {
   payload: unknown;
 }
 
+/** Provider-attributed prompt acceptance event emitted by local-capable backends. */
+export type ProviderPromptAcceptedEventMessage = EventMessage & {
+  name: 'provider_prompt_accepted';
+  payload: Readonly<{
+    runId: string | null;
+    basis: 'provider_ack' | 'provider_progress' | 'provider_echo';
+  }>;
+};
+
 /**
  * Token count message - usage information
  */

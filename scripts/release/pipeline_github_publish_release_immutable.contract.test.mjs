@@ -14,6 +14,7 @@ import { basename, join, resolve } from 'node:path';
 
 const repoRoot = resolve(new URL('../..', import.meta.url).pathname);
 const scriptPath = resolve(repoRoot, 'scripts/pipeline/github/publish-release.mjs');
+const publishPatch = /gh api -X PATCH repos\/test\/test\/releases\/55 -F draft=false -f make_latest=false/g;
 const targetSha = '0123456789abcdef0123456789abcdef01234567';
 
 function writeExecutable(path, source) {
@@ -41,20 +42,72 @@ function fixture({ existingSha = targetSha } = {}) {
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const args = process.argv.slice(2);
 const remote = ${JSON.stringify(remote)};
 const stateFile = ${JSON.stringify(state)};
 const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const save = (value) => fs.writeFileSync(stateFile, JSON.stringify(value));
+const assetNames = ['archive.tar.gz', 'checksums.txt'];
+const assetId = (name) => assetNames.indexOf(name) + 60;
+const assets = () => fs.readdirSync(remote).map((name) => ({
+  id: assetId(name) + (name === 'archive.tar.gz' ? state.replaced ?? 0 : 0),
+  name,
+  digest: process.env.ASSET_DIGESTS
+    ? 'sha256:' + createHash('sha256').update(fs.readFileSync(path.join(remote, name))).digest('hex')
+    : null,
+}));
+const replaceAuditedAsset = () => {
+  if (process.env.REPLACE_AUDITED_ASSET) save({ ...state, replaced: 10 });
+};
 fs.appendFileSync(${JSON.stringify(log)}, 'gh ' + args.join(' ') + '\\n');
 if (args[0] === 'api') {
-  console.log(${JSON.stringify(existingSha)});
+  if (args[1].includes('/git/ref/tags/')) console.log(${JSON.stringify(existingSha)});
+  else if (args[1] === 'graphql') {
+    for (const field of ['owner=test', 'name=test', 'tag=cli-v1.2.3-preview.4']) {
+      if (!args.includes(field)) throw new Error('Missing lookup field: ' + field);
+    }
+    const response = process.env.RECOVERY_VIEW_ERROR
+      ? { data: { repository: { release: null } }, errors: [{ message: 'Release lookup unavailable' }] }
+      : { data: { repository: { release: state ? { databaseId: 55 } : null } } };
+    console.log(JSON.stringify(response));
+  } else if (args[1].endsWith('/releases/55') && state) {
+    console.log(JSON.stringify({ id: 55, tag_name: 'cli-v1.2.3-preview.4', ...state, assets: assets() }));
+    replaceAuditedAsset();
+  } else if (args[1].includes('/releases/assets/')) {
+    const id = Number(args[1].split('/').at(-1));
+    const { name } = assets().find((asset) => asset.id === id);
+    process.stdout.write(fs.readFileSync(path.join(remote, name)));
+  } else if (args[1] === '-X' && args[2] === 'PATCH' && args[3].endsWith('/releases/55')) {
+    save({ ...state, draft: false });
+  } else throw new Error('Unexpected gh api call: ' + args.join(' '));
 } else if (args[1] === 'view') {
-  if (!state) process.exit(1);
+  const viewCannotConfirm = process.env.RECOVERY_VIEW_ERROR
+    || (state && process.env.CREATE_LANDED
+      && !fs.readFileSync(${JSON.stringify(log)}, 'utf8').includes('gh api graphql'));
+  if (!state || viewCannotConfirm) {
+    console.error('release not found');
+    process.exit(1);
+  }
   if (args.includes('isDraft')) console.log(state.draft);
-  if (args.includes('assets')) console.log(fs.readdirSync(remote).join('\\n'));
+  if (args.includes('databaseId')) console.log(55);
+  if (args.includes('assets')) {
+    for (const name of fs.readdirSync(remote)) {
+      if (process.env.ASSET_DIGESTS && args.at(-1).includes('.digest')) {
+        const digest = createHash('sha256').update(fs.readFileSync(path.join(remote, name))).digest('hex');
+        console.log(name + '\\tsha256:' + digest);
+      } else console.log(name);
+    }
+    replaceAuditedAsset();
+  }
 } else if (args[1] === 'create') {
   if (state) throw new Error('release already exists');
+  const firstCreate = fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('gh release create').length === 2;
+  if (firstCreate && process.env.CREATE_ERROR) {
+    if (process.env.CREATE_LANDED) save({ draft: args.includes('--draft') });
+    console.error(process.env.CREATE_ERROR);
+    process.exit(1);
+  }
   save({ draft: args.includes('--draft') });
 } else if (args[1] === 'download') {
   const name = args[args.indexOf('--pattern') + 1];
@@ -158,7 +211,7 @@ for (const failure of ['FAIL_UPLOAD', 'CORRUPT_UPLOAD']) {
       });
       assert.notEqual(failed.status, 0);
       assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).draft, true);
-      assert.doesNotMatch(readFileSync(f.log, 'utf8'), /release edit/);
+      assert.doesNotMatch(readFileSync(f.log, 'utf8'), publishPatch);
       if (failure === 'CORRUPT_UPLOAD') rmSync(join(f.remote, 'checksums.txt'));
       execFileSync(process.execPath, args(f.local), { cwd: repoRoot, env, encoding: 'utf8' });
       assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).draft, false);
@@ -166,16 +219,96 @@ for (const failure of ['FAIL_UPLOAD', 'CORRUPT_UPLOAD']) {
       const log = readFileSync(f.log, 'utf8');
       assert.equal(log.match(/release create/g)?.length, 1);
       assert.match(log, /release create .*--latest=false/);
-      assert.equal(log.match(/release edit/g)?.length, 1);
+      assert.equal(log.match(publishPatch)?.length, 1);
       assert.equal(log.match(/release upload .*archive.tar.gz/g)?.length, 1);
-      const beforePublish = log.slice(0, log.indexOf('gh release edit'));
-      assert.match(beforePublish, /release download .*--pattern archive.tar.gz/);
-      assert.match(beforePublish, /release download .*--pattern checksums.txt/);
+      const beforePublish = log.slice(0, log.search(publishPatch));
+      assert.match(beforePublish, /gh api repos\/test\/test\/releases\/assets\/60 -H Accept: application\/octet-stream/);
+      assert.match(beforePublish, /gh api repos\/test\/test\/releases\/assets\/61 -H Accept: application\/octet-stream/);
     } finally {
       rmSync(f.root, { recursive: true, force: true });
     }
   });
 }
+
+for (const createLanded of [false, true]) {
+  test(`immutable release create recovers from HTTP 500 when the draft ${createLanded ? 'exists' : 'is missing'}`, (t) => {
+    const f = fixture();
+    t.after(() => rmSync(f.root, { recursive: true, force: true }));
+    writeFileSync(f.state, 'null');
+    rmSync(join(f.remote, 'archive.tar.gz'));
+    const result = spawnSync(process.execPath, args(f.local), {
+      cwd: repoRoot,
+      env: { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}`,
+        CREATE_ERROR: 'HTTP 500: Internal Server Error', CREATE_LANDED: createLanded ? '1' : '',
+        HAPPIER_PIPELINE_GH_RELEASE_UPLOAD_RETRY_DELAY_MS: '1' },
+      encoding: 'utf8',
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(f.state, 'utf8')), { draft: false });
+    const commands = readFileSync(f.log, 'utf8').match(/^gh (?:release (?:view|create)|api graphql)/gm);
+    assert.deepEqual(commands?.slice(0, 3), ['gh release view', 'gh release create', 'gh api graphql']);
+    assert.equal(commands?.filter((line) => line === 'gh release create').length, createLanded ? 1 : 2);
+  });
+}
+
+for (const createError of ['HTTP 422: Validation Failed', 'HTTP 500: Internal Server Error']) {
+  test(`immutable release create stops on ${createError} when no recovery is possible`, (t) => {
+    const f = fixture();
+    t.after(() => rmSync(f.root, { recursive: true, force: true }));
+    writeFileSync(f.state, 'null');
+    rmSync(join(f.remote, 'archive.tar.gz'));
+    const result = spawnSync(process.execPath, args(f.local), {
+      cwd: repoRoot,
+      env: { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}`,
+        CREATE_ERROR: createError, RECOVERY_VIEW_ERROR: '1', HAPPIER_PIPELINE_GH_RELEASE_UPLOAD_RETRY_DELAY_MS: '1' },
+      encoding: 'utf8',
+    });
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(createError));
+    const commands = readFileSync(f.log, 'utf8').match(/^gh (?:release (?:view|create|upload)|api graphql)/gm);
+    const expected = ['gh release view', 'gh release create'];
+    if (createError.includes('500')) {
+      assert.match(result.stderr, /Release lookup unavailable/);
+      expected.push('gh api graphql');
+    }
+    assert.deepEqual(commands, expected);
+  });
+}
+
+test('immutable publication checks matching digests before publishing and refuses a different digest', () => {
+  const f = fixture();
+  const env = { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}`, ASSET_DIGESTS: '1' };
+  try {
+    const bad = spawnSync(process.execPath, args(f.local), { cwd: repoRoot, env, encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /differs from the authorized bytes/);
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /releases\/assets\/|release upload| -X PATCH /);
+
+    writeFileSync(join(f.remote, 'archive.tar.gz'), 'authorized bytes\n');
+    execFileSync(process.execPath, args(f.local), { cwd: repoRoot, env, encoding: 'utf8' });
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /gh api repos\/test\/test\/releases\/assets\//);
+    assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).draft, false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('an all-assets-present retry keeps the immutable draft private when an audited asset ID changes', (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.remote, 'archive.tar.gz'), 'authorized bytes\n');
+  writeFileSync(join(f.remote, 'checksums.txt'), 'checksums\n');
+  const result = spawnSync(process.execPath, args(f.local), {
+    cwd: repoRoot, encoding: 'utf8',
+    env: { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}`,
+      ASSET_DIGESTS: '1', REPLACE_AUDITED_ASSET: '1' },
+  });
+  assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).draft, true, 'the audited asset was replaced with the same bytes');
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /changed while its assets were being audited/);
+});
 
 test('a public immutable release is audited without adding, replacing, pruning, or unpublishing assets', () => {
   const f = fixture();
@@ -186,7 +319,7 @@ test('a public immutable release is audited without adding, replacing, pruning, 
     const incomplete = spawnSync(process.execPath, args(f.local), { cwd: repoRoot, env, encoding: 'utf8' });
     assert.notEqual(incomplete.status, 0);
     assert.match(incomplete.stderr, /published.*missing|public.*missing/i);
-    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /release (upload|edit|create)/);
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /release (upload|create)| -X PATCH /);
     writeFileSync(join(f.remote, 'checksums.txt'), 'checksums\n');
     execFileSync(process.execPath, args(f.local), { cwd: repoRoot, env, encoding: 'utf8' });
     for (const flag of ['--clobber', '--prune-assets']) {
@@ -194,7 +327,7 @@ test('a public immutable release is audited without adding, replacing, pruning, 
       forbidden[forbidden.indexOf(flag) + 1] = 'true';
       assert.notEqual(spawnSync(process.execPath, forbidden, { cwd: repoRoot, env }).status, 0);
     }
-    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /release (upload|edit|create)|-X DELETE/);
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /release (upload|create)|-X (PATCH|DELETE)/);
     assert.equal(JSON.parse(readFileSync(f.state, 'utf8')).draft, false);
   } finally {
     rmSync(f.root, { recursive: true, force: true });

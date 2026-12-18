@@ -17,6 +17,9 @@ export async function handleReadPetPreviewAsset(
     rateLimiter?: PetRpcRateLimiter;
   }> = {},
 ): Promise<DaemonPetReadPreviewAssetResponseV1> {
+  if (deps.companionFeatureEnabled === false) {
+    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
+  }
   if (deps.rateLimiter?.tryConsume('readPreviewAsset') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet preview is rate limited.' };
   }
@@ -60,5 +63,6 @@ export async function handleReadPetPreviewAsset(
     digest: result.digest,
     dataBase64: result.data,
     sizeBytes: result.sizeBytes,
+    ...(typeof result.atlasHeight === 'number' ? { atlasHeight: result.atlasHeight } : {}),
   };
 }

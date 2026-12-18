@@ -24,6 +24,7 @@ import {
 import type { AgentInputAttachment } from '@/components/sessions/agentInput/agentInputContracts';
 import type { AgentInputExtraActionChip, AgentInputStatusBadge } from '@/components/sessions/agentInput/agentInputContracts';
 import { createGoalActionChip } from '@/components/sessions/agentInput/definitions/createGoalActionChip';
+import { createHandoffNotesActionChip } from '@/components/sessions/agentInput/definitions/createHandoffNotesActionChip';
 import { AttachmentFilePicker } from '@/components/sessions/attachments/AttachmentFilePicker';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { AttachmentFilePickerHandle, PickedAttachment } from '@/components/sessions/attachments/AttachmentFilePicker.types';
@@ -230,6 +231,10 @@ import {
     type ArmedAgentContinuationLabels,
     type ArmedAgentContinuationNotice,
 } from '@/sync/domains/session/input/continueSessionWithArmedAgent';
+import {
+    hasSessionHandoffContextEntries,
+    readSessionHandoffContextFromSessionMetadata,
+} from '@/sync/domains/session/input/sessionHandoffContextDraft';
 import {
     resolveSessionComposerSendDestination,
     type SessionComposerSendDestination,
@@ -3986,6 +3991,42 @@ function SessionViewLoaded({
         inSessionAgentPicker.armedContinuationModelLabel,
         sessionAgentCatalogEntries,
     ]);
+    const storedSessionHandoffContext = React.useMemo(
+        () => readSessionHandoffContextFromSessionMetadata(session.metadata),
+        [session.metadata],
+    );
+    const sessionHandoffNotesActionChip = React.useMemo<AgentInputExtraActionChip | null>(() => {
+        if (armedContinuationTarget === null) return null;
+        const explicitHandoffContext = inSessionAgentPicker.armedContinuationHandoffContext;
+        const displayedHandoffContext = explicitHandoffContext ?? storedSessionHandoffContext;
+        return createHandoffNotesActionChip({
+            value: displayedHandoffContext,
+            snapshot: sessionWorkStateSnapshot,
+            editable: inSessionAgentPicker.armedContinuationSubmission === null,
+            onChange: (next) => {
+                if (next !== undefined) {
+                    // Saving from the editor is a complete edited draft: replace
+                    // the carried notes so removed constraints/questions stay gone.
+                    inSessionAgentPicker.setArmedContinuationHandoffContext(next, 'replace');
+                    return;
+                }
+                // Clearing notes must also clear notes carried from an earlier
+                // boundary; an explicit empty replacement is the wire signal.
+                const hadNotes = hasSessionHandoffContextEntries(displayedHandoffContext);
+                inSessionAgentPicker.setArmedContinuationHandoffContext(
+                    hadNotes ? { v: 1 } : undefined,
+                    hadNotes ? 'replace' : undefined,
+                );
+            },
+        });
+    }, [
+        armedContinuationTarget,
+        inSessionAgentPicker.armedContinuationHandoffContext,
+        inSessionAgentPicker.armedContinuationSubmission,
+        inSessionAgentPicker.setArmedContinuationHandoffContext,
+        sessionWorkStateSnapshot,
+        storedSessionHandoffContext,
+    ]);
     // The words the banner uses, resolved from the submitted intent through the
     // same catalog the rail offered the target from. One helper, so a restored
     // outcome names its Agent exactly as the send that created it did — and so
@@ -5373,6 +5414,7 @@ function SessionViewLoaded({
         const agentInputExtraActionChips = React.useMemo(() => {
             const chips = [
                 ...(sessionGoalActionChip ? [sessionGoalActionChip] : []),
+                ...(sessionHandoffNotesActionChip ? [sessionHandoffNotesActionChip] : []),
                 ...(extraActionChips ?? []),
                 ...(sessionMcpChip && !armedContinuationTarget ? [sessionMcpChip] : []),
                 ...(sessionConnectedServicesAuthSwitch.connectedServicesAuthChip
@@ -5381,7 +5423,7 @@ function SessionViewLoaded({
                 ...(routingControls.extraActionChips ?? []),
             ];
             return chips.length > 0 ? chips : undefined;
-        }, [armedContinuationTarget, extraActionChips, routingControls.extraActionChips, sessionConnectedServicesAuthSwitch.connectedServicesAuthChip, sessionGoalActionChip, sessionMcpChip]);
+        }, [armedContinuationTarget, extraActionChips, routingControls.extraActionChips, sessionConnectedServicesAuthSwitch.connectedServicesAuthChip, sessionGoalActionChip, sessionHandoffNotesActionChip, sessionMcpChip]);
 
     const openFileViewer = React.useCallback(() => {
         openSessionTarget({ kind: 'fileBrowser' });
@@ -5707,6 +5749,13 @@ function SessionViewLoaded({
                 }>,
                 onAdmitted: () => void,
             ): Promise<void> => {
+                // Only an active editor save/clear is sent explicitly. With no
+                // editor action the request omits handoffContext so the daemon
+                // inherits the carried notes unchanged.
+                const handoffContextForTransition = inSessionAgentPicker.armedContinuationHandoffContext ?? undefined;
+                const handoffContextModeForTransition = handoffContextForTransition
+                    ? inSessionAgentPicker.armedContinuationHandoffContextMode ?? undefined
+                    : undefined;
                 const transitionSubmission = {
                     machineId: destination.machineId,
                     serverId: sessionRouteServerId,
@@ -5714,6 +5763,10 @@ function SessionViewLoaded({
                     localId: destination.localId,
                     intent: destination.intent,
                     committedPermissionMode: resolvePermissionIntentFromSessionMetadata(storage.getState().sessions[sessionId]?.metadata)?.intent ?? 'default',
+                    ...(handoffContextForTransition ? { handoffContext: handoffContextForTransition } : {}),
+                    ...(handoffContextForTransition && handoffContextModeForTransition
+                        ? { handoffContextMode: handoffContextModeForTransition }
+                        : {}),
                     input: {
                         text: outboundForTransition.text,
                         ...(outboundForTransition.displayText !== undefined
@@ -5738,19 +5791,38 @@ function SessionViewLoaded({
                 // matching localId, so retrying an edited composer must reuse
                 // the arm's first exact wire input rather than trusting localId
                 // alone to protect its content.
+                const submittedHandoffContext = existingSubmission?.localId === destination.localId
+                    ? existingSubmission.handoffContext
+                    : transitionSubmission.handoffContext;
+                const submittedHandoffContextMode = existingSubmission?.localId === destination.localId
+                    ? existingSubmission.handoffContextMode
+                    : transitionSubmission.handoffContextMode;
+                const {
+                    handoffContext: _ignoredHandoffContext,
+                    handoffContextMode: _ignoredHandoffContextMode,
+                    ...transitionSubmissionWithoutHandoff
+                } = transitionSubmission;
                 const submissionForDispatch = existingSubmission?.localId === destination.localId
                     ? {
-                        ...transitionSubmission,
+                        ...transitionSubmissionWithoutHandoff,
                         input: {
                             text: existingSubmission.input.text,
                             meta: existingSubmission.input.meta,
                         },
+                        ...(submittedHandoffContext ? { handoffContext: submittedHandoffContext } : {}),
+                        ...(submittedHandoffContext && submittedHandoffContextMode
+                            ? { handoffContextMode: submittedHandoffContextMode }
+                            : {}),
                     }
                     : transitionSubmission;
                 const isScopeCurrent = () => areServerAccountScopesEqual(activeServerAccountScope, getActiveServerAccountScope());
                 const issuedSubmission = existingSubmission?.localId === destination.localId ? existingSubmission : {
                     localId: destination.localId,
                     input: transitionInput,
+                    ...(submittedHandoffContext ? { handoffContext: submittedHandoffContext } : {}),
+                    ...(submittedHandoffContext && submittedHandoffContextMode
+                        ? { handoffContextMode: submittedHandoffContextMode }
+                        : {}),
                     currentness: {
                         text: previousMessage,
                         mentions: semanticDraftSnapshot.structuredInputMentions ?? [],

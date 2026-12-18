@@ -43,6 +43,21 @@ function readHooksRecord(existing: unknown): HookConfigRecord {
   return cloneJson(existing) as HookConfigRecord;
 }
 
+/**
+ * Recognize a SourcePet-generated hook handler from its stable bridge arguments.
+ * Used only to identify old handlers for an explicit merge/migration; it does not
+ * inspect or authorize any other host configuration.
+ */
+export function isLegacySourcePetHookHandler(handler: CommandHandler): boolean {
+  if (!handler || handler.type !== 'command') return false;
+  const args = Array.isArray(handler.args) ? handler.args : [];
+  const hasArg = (token: string) => args.some((value) => value === token);
+  if (hasArg('--bridge') && hasArg('hook') && hasArg('--source-kind')) return true;
+  return typeof handler.command === 'string'
+    && /(?:^|\s)['"]?--bridge['"]?\s+['"]?hook['"]?/.test(handler.command)
+    && handler.command.includes('--source-kind');
+}
+
 export interface HookConfigMigrationResult {
   config: HookConfigRecord;
   addedCount: number;

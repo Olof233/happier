@@ -35,6 +35,8 @@ describe('session handoff context contracts', () => {
       staged: [],
       unstaged: ['a.ts'],
       untracked: [],
+      workspacePath: '/repo',
+      truncated: true,
     }).success).toBe(true);
 
     expect(WorkspaceHandoffFactsV1Schema.safeParse({
@@ -45,7 +47,7 @@ describe('session handoff context contracts', () => {
       unstaged: { count: 1, files: ['a.ts'] },
       untracked: { count: 0, files: [] },
       truncated: false,
-      baseline: { available: false },
+      baseline: { available: false, reason: 'workspace_changed' },
     }).success).toBe(true);
     expect(WorkspaceHandoffFactsV1Schema.safeParse({
       v: 1,

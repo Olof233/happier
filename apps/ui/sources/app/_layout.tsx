@@ -64,6 +64,7 @@ import { useResolvedDesktopWindowControls } from '@/components/navigation/shell/
 import { resolveAppShellChromeHost } from '@/components/appShell/resolveAppShellChromeHost';
 import { isDesktopPetOverlayWindowContext } from '@/components/pets/desktop/runtime/isDesktopPetOverlayWindowContext';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { installTauriExternalLinkClicks } from '@/utils/url/installTauriExternalLinkClicks';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { WindowFoldMetricsProvider } from '@/utils/platform/useWindowFoldMetrics';
@@ -629,6 +630,7 @@ function AppBoot(props: {
         !isDesktopPetOverlayWindow,
     );
     const isTerminalConnectRoute = isTerminalConnectWebPathname(pathname);
+    const desktopLocalMode = isDesktopLocalMode();
     const [initState, setInitState] = React.useState<AppBootReadyState | null>(null);
     const [bootError, setBootError] = React.useState<Error | null>(null);
     const restartBugReportCheckedRef = React.useRef(false);
@@ -642,10 +644,13 @@ function AppBoot(props: {
         void runAppBootSequence({
             loadFonts,
             sodiumReady: sodium.ready,
-            resolveCredentials: () => resolveBootCredentials(Platform.OS),
-            prepareWarmCache: prepareWarmCacheStorage,
-            prepareSessionDrafts: prepareSessionDraftPersistenceStorage,
-            restoreSync: syncRestore,
+            resolveCredentials: () => desktopLocalMode ? Promise.resolve(null) : resolveBootCredentials(Platform.OS),
+            prepareWarmCache: () => desktopLocalMode ? Promise.resolve() : prepareWarmCacheStorage(),
+            prepareSessionDrafts: () => desktopLocalMode ? Promise.resolve() : prepareSessionDraftPersistenceStorage(),
+            restoreSync: async (credentials) => {
+                if (desktopLocalMode) return;
+                await syncRestore(credentials);
+            },
             onReady: (ready) => {
                 if (cancelled) return;
                 setInitState(ready);
@@ -658,7 +663,7 @@ function AppBoot(props: {
         return () => {
             cancelled = true;
         };
-    }, [isDesktopPetOverlayWindow]);
+    }, [desktopLocalMode, isDesktopPetOverlayWindow]);
 
     React.useEffect(() => {
         if (!initState) return;
@@ -724,7 +729,7 @@ function AppBoot(props: {
                                 <ThemeProfileRuntimeSync />
                                 <AppPaneModalProvider>
                                     <CommandPaletteProvider>
-                                        <RealtimeProvider>
+                                        {desktopLocalMode ? (
                                             <ThemePreferenceTransitionHost>
                                                 <HorizontalSafeAreaRoot>
                                                     <RootAppShell
@@ -735,7 +740,20 @@ function AppBoot(props: {
                                                     />
                                                 </HorizontalSafeAreaRoot>
                                             </ThemePreferenceTransitionHost>
-                                        </RealtimeProvider>
+                                        ) : (
+                                            <RealtimeProvider>
+                                                <ThemePreferenceTransitionHost>
+                                                    <HorizontalSafeAreaRoot>
+                                                        <RootAppShell
+                                                            isDesktopPetOverlayWindow={isDesktopPetOverlayWindow}
+                                                            isTablet={isTablet}
+                                                            isTerminalConnectRoute={isTerminalConnectRoute}
+                                                            safeArea={safeArea}
+                                                        />
+                                                    </HorizontalSafeAreaRoot>
+                                                </ThemePreferenceTransitionHost>
+                                            </RealtimeProvider>
+                                        )}
                                     </CommandPaletteProvider>
                                 </AppPaneModalProvider>
                             </ThemeProvider>
@@ -772,6 +790,7 @@ function RootAppShell(props: Readonly<{
 }>) {
     const auth = useAuth();
     const tauriDesktop = isTauriDesktop();
+    const desktopLocalMode = isDesktopLocalMode();
     const appShellChromeHost = resolveAppShellChromeHost({
         isAuthenticated: auth.isAuthenticated,
         isDesktopPetOverlayWindow: props.isDesktopPetOverlayWindow,
@@ -796,7 +815,7 @@ function RootAppShell(props: Readonly<{
               * managed CLI and reading local readiness, so signing in lands on work already done.
               * The pet overlay is a second webview of the same app and must not read a second time.
               */}
-            <DesktopLocalSetupWarmup enabled={tauriDesktop && !props.isDesktopPetOverlayWindow} />
+            <DesktopLocalSetupWarmup enabled={tauriDesktop && !props.isDesktopPetOverlayWindow && !desktopLocalMode} />
             {/*
               * The quit handoff. Mounted beside the warm-up and on the same one-webview condition:
               * the native side hands the decision to a single webview, and the pet overlay is a
@@ -804,7 +823,7 @@ function RootAppShell(props: Readonly<{
               * background service should stop when the app closes is one whose app may be closed
               * from anywhere in the app, signed in or not.
               */}
-            <DesktopBackgroundServiceCloseGuard enabled={tauriDesktop && !props.isDesktopPetOverlayWindow} />
+            <DesktopBackgroundServiceCloseGuard enabled={tauriDesktop && !props.isDesktopPetOverlayWindow && !desktopLocalMode} />
             {/*
               * R11 — the one setup lifecycle (inspection, quiet start, reconciliation, executor,
               * readiness proof), mounted once at the authenticated desktop shell so a cold deep
@@ -812,8 +831,8 @@ function RootAppShell(props: Readonly<{
               * the Home presents it (`DesktopLocalSetupPanel`). Sign-out unmounts it, so the next
               * sign-in starts a fresh first run.
               */}
-            {tauriDesktop && auth.isAuthenticated && !props.isDesktopPetOverlayWindow ? <DesktopLocalSetupRuntime /> : null}
-            {!props.isDesktopPetOverlayWindow ? <OnboardingShowcaseAutoShowMount /> : null}
+            {tauriDesktop && auth.isAuthenticated && !props.isDesktopPetOverlayWindow && !desktopLocalMode ? <DesktopLocalSetupRuntime /> : null}
+            {!props.isDesktopPetOverlayWindow && !desktopLocalMode ? <OnboardingShowcaseAutoShowMount /> : null}
             {appShellChromeHost === 'narrow-desktop-fallback' || appShellChromeHost === 'unauth-shell' ? (
                 <DesktopFallbackShellChrome safeArea={props.safeArea} />
             ) : null}

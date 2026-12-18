@@ -171,7 +171,7 @@ test('apps/ui packages a native layered macOS app icon with a legacy fallback', 
   }
 });
 
-test('apps/ui default Tauri capability allows dialog open for SSH identity selection', async () => {
+test('apps/ui default Tauri capability keeps local window/notification permissions without remote plugin or setup grants', async () => {
   const scriptsDir = dirname(fileURLToPath(import.meta.url));
   const packageRoot = dirname(scriptsDir);
 
@@ -179,7 +179,11 @@ test('apps/ui default Tauri capability allows dialog open for SSH identity selec
   const capability = JSON.parse(raw);
   const permissions = Array.isArray(capability?.permissions) ? capability.permissions : [];
 
-  assert.equal(permissions.includes('dialog:allow-open'), true);
+  assert.equal(permissions.includes('dialog:allow-open'), false);
+  assert.equal(permissions.includes('http:default'), false);
+  assert.equal(permissions.includes('deep-link:default'), false);
+  assert.equal(permissions.includes('allow-desktop-pick-ssh-identity-file'), false);
   assert.equal(permissions.includes('core:window:allow-set-badge-count'), true);
   assert.equal(permissions.includes('core:window:allow-set-badge-label'), true);
+  assert.equal(permissions.includes('allow-desktop-pick-directory'), true);
 });

@@ -3,6 +3,7 @@ export {
     appendDismissedPetCompanionTrayItemKey,
     normalizeDismissedPetCompanionTrayItemKeys,
 } from './petCompanionTrayDismissal';
+export { resolvePetCompanionTrayItemIdentity } from './petCompanionTrayItemIdentity';
 export { usePetCompanionActivityModel } from './usePetCompanionActivityModel';
 export {
     buildExternalPetTrayItem,

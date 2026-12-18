@@ -4,8 +4,11 @@ import timers from 'node:timers/promises';
 export function createGitHubCommand(env) {
   return (args, input) => new Promise((resolve, reject) => {
     const child = execFile('gh', args, { env }, (error, stdout, stderr) => {
-      if (error) reject(Object.assign(error, { stderr }));
-      else resolve(stdout);
+      if (error) {
+        // Keep HTTP response bytes available for retry handling without logging the body.
+        if (args.includes('--include')) Object.defineProperty(error, 'stdout', { value: stdout });
+        reject(Object.assign(error, { stderr }));
+      } else resolve(stdout);
     });
     child.stdin.on('error', () => {}); // The process error is delivered by execFile.
     child.stdin.end(input);
@@ -27,24 +30,77 @@ function watchRun(args, env) {
 export class HostedRunFailedError extends Error {
   constructor(run, conclusion) {
     super(`Hosted run ${run.url} ended ${conclusion}`);
+    this.run = run;
     this.conclusion = conclusion;
   }
 }
 
-export async function awaitHostedRun(run, { repository, env, command, resolveCommand } = {}) {
+const httpResponseHead = /^HTTP\/[\s\S]*?\r?\n\r?\n/u;
+
+function rateLimitDelay(error, stderr) {
+  const headers = String(error.stdout ?? '').match(httpResponseHead)?.[0] ?? '';
+  const status = headers.match(/^HTTP\/\S+ (\d{3})\b/u)?.[1] ?? stderr.match(/HTTP (\d{3})\b/u)?.[1];
+  if (status !== '429' && !(status === '403' && /rate limit/i.test(stderr))) return null;
+
+  const retryAfter = headers.match(/^retry-after:[ \t]*(\d+)\r?$/imu)?.[1];
+  if (retryAfter !== undefined) return Number(retryAfter) * 1_000;
+  const reset = headers.match(/^x-ratelimit-reset:[ \t]*(\d+)\r?$/imu)?.[1];
+  if (reset && (/^x-ratelimit-remaining:[ \t]*0\r?$/imu.test(headers) || /API rate limit exceeded/i.test(stderr))) {
+    return Math.max(0, Number(reset) * 1_000 - Date.now());
+  }
+  // GitHub asks clients to wait at least one minute when it supplies no applicable header.
+  return 60_000;
+}
+
+export async function readHostedRun(run, { repository, command, attempt }) {
+  const route = `repos/${repository}/actions/runs/${run.id}`;
+  const response = await command(['api', attempt ? `${route}/attempts/${attempt}` : route, '--include']);
+  return JSON.parse(response.replace(httpResponseHead, ''));
+}
+
+function isCiSummaryReportingLaneFailure(job) {
+  return job.name === 'CI result summary (all lanes)' && job.conclusion === 'failure'
+    && job.runner_id > 0
+    && job.steps?.some(({ name, conclusion }) => name === 'Collect every lane conclusion' && conclusion === 'failure')
+    && job.steps?.some(({ name, conclusion }) => name === 'Upload machine-readable CI summary' && conclusion === 'success')
+    && job.steps.filter(({ conclusion }) => conclusion === 'failure').length === 1;
+}
+
+async function rerunUnacquiredJob(run, { repository, request, readChecks, resolveRerunCommand, ciSummary }) {
+  const route = `repos/${repository}`;
+  const pages = JSON.parse(await request(['api', '--paginate', '--slurp', `${route}/actions/runs/${run.id}/attempts/1/jobs?per_page=100`]));
+  const failed = pages.flatMap(({ jobs }) => jobs).filter(({ conclusion }) => conclusion !== 'success' && conclusion !== 'skipped');
+  // The collector is re-run by GitHub as a dependent of the failed CI job.
+  const work = ciSummary ? failed.filter((job) => !isCiSummaryReportingLaneFailure(job)) : failed;
+  const [job] = work;
+  if (work.length !== 1 || job.run_id !== run.id || job.status !== 'completed' || job.conclusion !== 'cancelled'
+    || job.runner_id !== 0 || !Array.isArray(job.steps) || job.steps.length !== 0
+    || !Number.isSafeInteger(job.id) || job.id <= 0) return false;
+  const checkId = job.check_run_url?.match(/\/check-runs\/([1-9]\d*)$/u)?.[1];
+  if (!checkId) return false;
+  const annotations = JSON.parse(await readChecks(['api', '--paginate', '--slurp', `${route}/check-runs/${checkId}/annotations?per_page=100`])).flat();
+  if (!annotations.some(({ message }) => message === 'The job was not acquired by Runner of type hosted even after multiple attempts')) return false;
+  const rerun = resolveRerunCommand ? await resolveRerunCommand() : request;
+  await rerun(['api', '--method', 'POST', `${route}/actions/jobs/${job.id}/rerun`]);
+  console.log(`[release] Requeued job ${job.id} in ${run.url} after hosted runner acquisition failed`);
+  return true;
+}
+
+export async function awaitHostedRun(run, { repository, env, command, resolveCommand, runnerRetry } = {}) {
   const request = command ?? createGitHubCommand(env);
-  const path = `repos/${repository}/actions/runs/${run.id}`;
+  let requeuedAttempt;
   for (;;) {
+    let activeCommand;
     let current;
     try {
-      const lookup = resolveCommand ? await resolveCommand() : request;
-      current = JSON.parse(await lookup(['api', path]));
+      activeCommand = resolveCommand ? await resolveCommand() : request;
+      current = await readHostedRun(run, { repository, command: activeCommand, attempt: requeuedAttempt });
     } catch (error) {
       // GitHub can return 404 immediately after dispatch or 5xx mid-run.
       const stderr = String(error.stderr ?? '');
-      if (/HTTP 403/u.test(stderr) && /secondary rate limit/u.test(stderr)) {
-        // GitHub asks clients to wait at least one minute when no Retry-After is supplied.
-        await timers.setTimeout(60_000);
+      const delay = rateLimitDelay(error, stderr);
+      if (delay !== null) {
+        await timers.setTimeout(delay);
       } else {
         if (!/HTTP (404|5\d\d)|Not Found/u.test(stderr)) throw error;
         await timers.setTimeout(2_000);
@@ -52,12 +108,23 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
       continue;
     }
     if (current.status === 'completed') {
-      if (current.conclusion !== 'success') throw new HostedRunFailedError(run, current.conclusion);
-      return { ...run, conclusion: current.conclusion };
+      if (current.conclusion === 'success') return { ...run, conclusion: current.conclusion };
+      if (!requeuedAttempt && current.run_attempt === 1 && runnerRetry) {
+        try {
+          if (await rerunUnacquiredJob(run, { repository, request: activeCommand, ...runnerRetry })) {
+            requeuedAttempt = current.run_attempt + 1;
+            continue;
+          }
+        } catch {
+          console.warn(`[release] Could not verify or requeue a hosted runner acquisition failure for ${run.url}`);
+        }
+      }
+      throw new HostedRunFailedError(run, current.conclusion);
     }
-    // A long-running gh watch process cannot swap an installation token in its environment.
-    if (resolveCommand) {
-      await timers.setTimeout(watchIntervalSeconds * 1_000);
+    // Keep an explicit attempt pinned after a rerun. gh watch follows the latest attempt,
+    // and a long-running gh watch process also cannot swap its installation token.
+    if (requeuedAttempt || resolveCommand) {
+      await timers.setTimeout(10_000);
       continue;
     }
     const watchArgs = ['run', 'watch', String(run.id), '--repo', repository, '--interval', String(watchIntervalSeconds)];
@@ -67,12 +134,24 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
   }
 }
 
+async function findReusableRun(command, route, { repository, ref, actor, title }) {
+  // A release repeats validation of a recent source, so the latest 100 runs are enough.
+  const query = new URLSearchParams({ branch: ref, event: 'workflow_dispatch', actor, per_page: '100' });
+  const { workflow_runs: runs } = JSON.parse(await command(['api', `${route}/runs?${query}`]));
+  const matching = runs.filter((run) => run.display_title === title && run.event === 'workflow_dispatch'
+    && run.actor?.login === actor && run.head_branch === ref && run.head_repository?.full_name === repository);
+  return (matching.find((run) => run.status === 'completed' && run.conclusion === 'success')
+    ?? matching.find((run) => run.status !== 'completed'))?.id;
+}
+
 export async function dispatchAndAwaitRun(workflow, inputs, options) {
   const { repository, ref, env, onRun, resolveCommand } = options;
   const command = resolveCommand ? await resolveCommand() : options.command ?? createGitHubCommand(env);
-  const response = JSON.parse(await command([
+  const route = `repos/${repository}/actions/workflows/${workflow}`;
+  const reusableId = options.reuse && await findReusableRun(command, route, { repository, ref, ...options.reuse });
+  const response = reusableId ? { workflow_run_id: reusableId } : JSON.parse(await command([
     'api', '--method', 'POST', '-H', 'X-GitHub-Api-Version: 2022-11-28',
-    `repos/${repository}/actions/workflows/${workflow}/dispatches`, '--input', '-',
+    `${route}/dispatches`, '--input', '-',
   ], JSON.stringify({ ref, return_run_details: true, inputs })));
   const id = response.workflow_run_id;
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`Dispatch of ${workflow} did not return a workflow run ID`);

@@ -14,7 +14,9 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
             lastViewport: null,
         });
         expect(LOCAL_SETTING_DEFINITIONS.petsDismissedCompanionTrayItemKeys.default).toEqual([]);
+        expect(LOCAL_SETTING_DEFINITIONS.petsExternalSourcePinnedSession.default).toBeNull();
         expect(LOCAL_SETTING_DEFINITIONS.petsCompanionSizeScale.default).toBe(1);
+        expect(LOCAL_SETTING_DEFINITIONS.petsCompanionWidthPx.default).toBe(92);
         expect(LOCAL_SETTING_DEFINITIONS.petsAnimationSpeeds.default).toEqual({
             idle: 1,
             'running-right': 1,
@@ -42,7 +44,8 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
         expect(schema.safeParse({ kind: 'detectedCodexHome', sourceKey: 'codex:user:blink' }).success).toBe(true);
         expect(schema.safeParse({ kind: 'happierManagedLocal', sourceKey: 'local:blink' }).success).toBe(true);
         expect(schema.safeParse({ kind: 'accountPet', accountPetId: 'acct_pet_1' }).success).toBe(false);
-        expect(schema.safeParse({ kind: 'builtIn', petId: 'blink' }).success).toBe(false);
+        expect(schema.safeParse({ kind: 'builtIn', petId: 'blink' }).success).toBe(true);
+        expect(schema.safeParse({ kind: 'builtIn', petId: '' }).success).toBe(false);
     });
 
     it('accepts only versioned normalized app-shell companion positions', () => {
@@ -91,6 +94,23 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
         expect(schema.safeParse([42])).toMatchObject({ success: true, data: [] });
     });
 
+    it('stores only a bounded complete external session identity as the local pet pin', () => {
+        const schema = LOCAL_SETTING_DEFINITIONS.petsExternalSourcePinnedSession.schema;
+
+        expect(schema.safeParse({ sourceId: 'codex', sessionId: 'native-1' })).toEqual({
+            success: true,
+            data: { sourceId: 'codex', sessionId: 'native-1' },
+        });
+        expect(schema.safeParse(null)).toEqual({ success: true, data: null });
+        expect(schema.safeParse({ sourceId: 'codex', sessionId: 'native-1', title: 'Not an identity' })).toEqual({
+            success: true,
+            data: null,
+        });
+        expect(schema.safeParse({ sourceId: 'codex\u0000', sessionId: 'native-1' })).toEqual({ success: true, data: null });
+        expect(schema.safeParse({ sourceId: 'x'.repeat(1025), sessionId: 'native-1' })).toEqual({ success: true, data: null });
+        expect(schema.safeParse({ sourceId: '', sessionId: 'native-1' })).toEqual({ success: true, data: null });
+    });
+
     it('accepts a numeric companion size scale as a local device preference', () => {
         const schema = LOCAL_SETTING_DEFINITIONS.petsCompanionSizeScale.schema;
 
@@ -98,6 +118,17 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
         expect(schema.safeParse(1).success).toBe(true);
         expect(schema.safeParse(1.5).success).toBe(true);
         expect(schema.safeParse('large')).toMatchObject({ success: true, data: 1 });
+    });
+
+    it('stores an actual desktop pet pixel width clamped to 80-224px', () => {
+        const schema = LOCAL_SETTING_DEFINITIONS.petsCompanionWidthPx.schema;
+
+        expect(schema.parse(80)).toBe(80);
+        expect(schema.parse(112.4)).toBe(112);
+        expect(schema.parse(224)).toBe(224);
+        expect(schema.parse(1)).toBe(80);
+        expect(schema.parse(999)).toBe(224);
+        expect(schema.parse('wide')).toBe(92);
     });
 
     it('stores independent animation speeds with safe defaults and bounds', () => {
@@ -124,5 +155,31 @@ describe('LOCAL_SETTING_DEFINITIONS pets', () => {
         expect(schema.parse(-1)).toBe(0.65);
         expect(schema.parse(2)).toBe(0.65);
         expect(schema.parse('opaque')).toBe(0.65);
+    });
+
+    it('keeps device-local pet/overlay preferences out of account-synced settings', async () => {
+        const { ACCOUNT_SETTING_ARTIFACTS } = await import('../../settings');
+        const localPetKeys = [
+            'petsEnabledOverride',
+            'petsSelectedPetOverride',
+            'petsCompanionPosition',
+            'petsDismissedCompanionTrayItemKeys',
+            'petsExternalSourcePinnedSession',
+            'petsCompanionSizeScale',
+            'petsCompanionWidthPx',
+            'petsAnimationSpeeds',
+            'desktopPetOverlayCapsuleOpacity',
+            'petsDetectCodexPets',
+            'desktopPetOverlayEnabledOverride',
+            'desktopPetOverlayVisibilityModeOverride',
+            'desktopPetOverlayAnchor',
+            'desktopPetOverlayOffset',
+            'desktopPetOverlayLocked',
+        ] as const;
+        for (const key of localPetKeys) {
+            expect(LOCAL_SETTING_DEFINITIONS[key].storageScope).toBe('local');
+            expect(ACCOUNT_SETTING_ARTIFACTS.definitions).not.toHaveProperty(key);
+            expect(ACCOUNT_SETTING_ARTIFACTS.defaults).not.toHaveProperty(key);
+        }
     });
 });

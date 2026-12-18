@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+    normalizePetCompanionWidthPx,
+    resolvePetCompanionWidthPxFromSizeScale,
+} from '../pets/companionSizeScale';
 import { LOCAL_SETTING_ARTIFACTS } from './registry/local/localSettingDefinitions';
 
 //
@@ -77,7 +81,25 @@ export function localSettingsParse(settings: unknown): LocalSettings {
             ? clamp(nextUiFontScaleRaw, UI_FONT_SCALE_MIN, UI_FONT_SCALE_MAX)
             : localSettingsDefaults.uiFontScale;
 
-    return { ...localSettingsDefaults, ...data, uiFontScale: nextUiFontScale };
+    const rawRecord = settings && typeof settings === 'object' && !Array.isArray(settings)
+        ? settings as Record<string, unknown>
+        : null;
+    const hasStoredWidthPx = rawRecord !== null && Object.hasOwn(rawRecord, 'petsCompanionWidthPx');
+    const storedScale = rawRecord !== null && Object.hasOwn(rawRecord, 'petsCompanionSizeScale')
+        ? rawRecord.petsCompanionSizeScale
+        : undefined;
+    const nextWidthPx = hasStoredWidthPx
+        ? normalizePetCompanionWidthPx(data.petsCompanionWidthPx)
+        : typeof storedScale === 'number' && Number.isFinite(storedScale)
+            ? resolvePetCompanionWidthPxFromSizeScale(storedScale)
+            : localSettingsDefaults.petsCompanionWidthPx;
+
+    return {
+        ...localSettingsDefaults,
+        ...data,
+        uiFontScale: nextUiFontScale,
+        petsCompanionWidthPx: nextWidthPx,
+    };
 }
 
 //
@@ -85,5 +107,16 @@ export function localSettingsParse(settings: unknown): LocalSettings {
 //
 
 export function applyLocalSettings(settings: LocalSettings, delta: Partial<LocalSettings> | Readonly<Record<string, unknown>>): LocalSettings {
-    return localSettingsParse(stripDeprecatedLocalSettingsKeys({ ...localSettingsDefaults, ...settings, ...delta }));
+    const merged = stripDeprecatedLocalSettingsKeys({ ...localSettingsDefaults, ...settings, ...delta });
+    if (
+        delta && typeof delta === 'object'
+        && Object.hasOwn(delta, 'petsCompanionSizeScale')
+        && !Object.hasOwn(delta, 'petsCompanionWidthPx')
+    ) {
+        const scale = (delta as Record<string, unknown>).petsCompanionSizeScale;
+        if (typeof scale === 'number' && Number.isFinite(scale)) {
+            merged.petsCompanionWidthPx = resolvePetCompanionWidthPxFromSizeScale(scale);
+        }
+    }
+    return localSettingsParse(merged);
 }

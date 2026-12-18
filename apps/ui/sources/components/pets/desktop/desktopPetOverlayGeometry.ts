@@ -4,6 +4,7 @@ import {
     PET_COMPANION_OVERLAY_PADDING_PX,
     PET_COMPANION_OVERLAY_SCALE,
     resolvePetCompanionOverlayMetrics,
+    resolvePetCompanionOverlayMetricsFromWidthPx,
     type PetCompanionOverlayMetrics,
 } from '@/components/pets/render/petCompanionDisplayMetrics';
 
@@ -33,14 +34,20 @@ export type DesktopPetOverlayGeometry = PetCompanionOverlayMetrics & Readonly<{
     expandedWindowHeight: number;
 }>;
 
-export function resolveDesktopPetOverlayGeometry(sizeScale: unknown): DesktopPetOverlayGeometry {
-    const metrics = resolvePetCompanionOverlayMetrics(sizeScale);
+function withExpandedBounds(metrics: PetCompanionOverlayMetrics): DesktopPetOverlayGeometry {
     const widthDelta = metrics.windowWidth - DESKTOP_PET_OVERLAY_WINDOW_WIDTH;
     const heightDelta = metrics.windowHeight - DESKTOP_PET_OVERLAY_WINDOW_HEIGHT;
-
     return {
         ...metrics,
         expandedWindowWidth: DESKTOP_PET_OVERLAY_EXPANDED_WINDOW_WIDTH + Math.max(0, widthDelta),
         expandedWindowHeight: DESKTOP_PET_OVERLAY_EXPANDED_WINDOW_HEIGHT + Math.max(0, heightDelta),
     };
+}
+
+export function resolveDesktopPetOverlayGeometry(sizeScale: unknown): DesktopPetOverlayGeometry {
+    return withExpandedBounds(resolvePetCompanionOverlayMetrics(sizeScale));
+}
+
+export function resolveDesktopPetOverlayGeometryFromWidthPx(widthPx: unknown): DesktopPetOverlayGeometry {
+    return withExpandedBounds(resolvePetCompanionOverlayMetricsFromWidthPx(widthPx));
 }

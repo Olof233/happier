@@ -8,6 +8,7 @@ import type {
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { createPendingFirstInput } from '@/daemon/spawn/pendingFirstInput';
+import { attachWorkspaceGitBaselineToNewSessionMetadata } from '@/agent/runtime/workspaceGitBaselineMetadata';
 
 import { resolveDaemonSpawnSessionByNonce, spawnDaemonSession } from '@/daemon/controlClient';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@/daemon/spawn/waitForSessionWebhook';
@@ -342,17 +343,22 @@ async function createReplaySeededSpawnedSession(args: Readonly<{
       metadata: replaySeededCreation.metadata,
     });
 
+  const creationMetadata: Record<string, unknown> = {
+    tag,
+    path: params.directory,
+    host: os.hostname(),
+    flavor: replaySeededCreation.agentId,
+    ...replaySeededCreation.metadata,
+    ...connectedServiceChildLaunch.metadata,
+  };
+  await attachWorkspaceGitBaselineToNewSessionMetadata({
+    metadata: creationMetadata,
+    directory: params.directory,
+  });
   const created = await getOrCreateSessionByTag({
     credentials: params.credentials,
     tag,
-    metadata: {
-      tag,
-      path: params.directory,
-      host: os.hostname(),
-      flavor: replaySeededCreation.agentId,
-      ...replaySeededCreation.metadata,
-      ...connectedServiceChildLaunch.metadata,
-    },
+    metadata: creationMetadata,
     agentState: null,
   });
 

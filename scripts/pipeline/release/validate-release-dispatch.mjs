@@ -1,20 +1,19 @@
 #!/usr/bin/env node
 // @ts-check
 
-import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
-import { appendFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
 import { assertReleaseRingActive } from './lib/public-release-rings.mjs';
 import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
-import { analyzeHotfixRelease, resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
+import { resolveHotfixReleasePlan, validateHotfixBaseRef } from './analyze-release-change.mjs';
 import { resolvePackagePublicationTargets } from './resolve-bump-plan.mjs';
+import { releaseTargets } from './component-registry.mjs';
 import { validateReleaseValidationRefinements } from '../release-validation/resolve-validation-plan.mjs';
+
+export const RELEASE_CONTROL_BRANCHES = Object.freeze(['dev', 'preview', 'main']);
 
 const SHA = /^[0-9a-f]{40}$/u;
 const OPERATION = /^rel_[A-Za-z0-9_-]{8,80}$/u;
 const ATTEMPT = /^attempt_[1-9][0-9]*$/u;
 const RELEASE_NOTES = /^[a-z0-9][a-z0-9._-]*$/u;
-const TARGETS = new Set(['ui', 'server', 'website', 'docs', 'cli', 'stack', 'server_runner']);
 const UI_EXPO_ACTIONS = new Set(['none', 'ota', 'native', 'native_submit', 'full']);
 const DESKTOP_MODES = new Set(['none', 'build_only', 'build_and_publish']);
 const OVERRIDE_REASON_MAX = 500;
@@ -87,6 +86,25 @@ export function assertCliCiWaiver(waiveCi, publishCli) {
   if (waiveCi && publishCli) throw new Error('waive_ci cannot be used when CLI is selected. Supply successful exact-SHA CI evidence.');
 }
 
+/** @param {unknown} reason @param {boolean} required */
+export function validateReleaseOverrideReason(reason, required) {
+  const overrideReason = text(reason);
+  if (required && !overrideReason) {
+    throw new Error('override_reason is required when CI or validation evidence is waived.');
+  }
+  if (overrideReason.length > OVERRIDE_REASON_MAX || /[\r\n]/u.test(overrideReason)) {
+    throw new Error(`override_reason must be a single line of at most ${OVERRIDE_REASON_MAX} characters.`);
+  }
+  return overrideReason;
+}
+
+/** @param {{waiveCi: boolean, publishCli: boolean, validationProfile?: string, reason: string}} input */
+export function resolveReleaseCiWaiver({ waiveCi, publishCli, validationProfile, reason }) {
+  assertCliCiWaiver(waiveCi, publishCli);
+  // Hotfixes always require their exact canonical push CI.
+  if (waiveCi && validationProfile !== 'hotfix') return { status: 'WAIVED', reason };
+}
+
 /**
  * @param {{ authorizedPromotionSourceSha?: string; resumeRunId?: string; operationId?: string;
  * attemptId?: string; releaseNotesId?: string; confirm?: string;
@@ -110,13 +128,7 @@ export function validateReleaseDispatch(input) {
     waiveSuiteIds: csv(input.waiveValidationSuites, 'waive_validation_suites'),
   });
   const waiveCi = input.waiveCi === true;
-  const overrideReason = text(input.overrideReason);
-  if ((waiveCi || refinements.waiveSuiteIds.length > 0) && !overrideReason) {
-    throw new Error('override_reason is required when CI or validation evidence is waived.');
-  }
-  if (overrideReason.length > OVERRIDE_REASON_MAX || /[\r\n]/u.test(overrideReason)) {
-    throw new Error(`override_reason must be a single line of at most ${OVERRIDE_REASON_MAX} characters.`);
-  }
+  const overrideReason = validateReleaseOverrideReason(input.overrideReason, waiveCi || refinements.waiveSuiteIds.length > 0);
 
   if (resumeRunId && !/^\d+$/u.test(resumeRunId)) throw new Error('Resume run ID must contain only decimal digits.');
   if (!dryRun && !authorizedSha) throw new Error('authorized_promotion_source_sha is required when dry_run is false.');
@@ -136,14 +148,17 @@ export function validateReleaseDispatch(input) {
     : environment === 'production' ? 'main' : 'preview';
   const compareLabel = `${baseRef}..${sourceRef}`;
 
-  if (input.eventName === 'workflow_dispatch' && !['dev', 'preview', 'main'].includes(text(input.refName))) {
+  if (input.eventName === 'workflow_dispatch' && !RELEASE_CONTROL_BRANCHES.includes(text(input.refName))) {
     throw new Error(`Refusing workflow_dispatch from untrusted ref '${text(input.refName)}'.`);
   }
   const deployTargets = text(input.deployTargets).toLowerCase().replaceAll(/\s/gu, '').split(',').filter(Boolean);
   for (const target of deployTargets) {
-    if (!TARGETS.has(target)) throw new Error(`Unknown deploy_targets entry: '${target}'.`);
+    if (!releaseTargets.includes(target)) throw new Error(`Unknown deploy_targets entry: '${target}'.`);
   }
-  assertCliCiWaiver(waiveCi, resolvePackagePublicationTargets(deployTargets).publishCli);
+  const ciWaiver = resolveReleaseCiWaiver({
+    waiveCi, publishCli: resolvePackagePublicationTargets(deployTargets).publishCli,
+    validationProfile: input.validationProfile, reason: overrideReason,
+  });
   const uiExpoAction = text(input.uiExpoAction) || 'none';
   const desktopMode = text(input.desktopMode) || 'none';
   if (!UI_EXPO_ACTIONS.has(uiExpoAction)) throw new Error(`Unknown ui_expo_action: '${uiExpoAction}'.`);
@@ -156,6 +171,7 @@ export function validateReleaseDispatch(input) {
   }
   return {
     mode, sourceRef, ...(hotfix ? {sourceBranch} : {}), baseRef, compareLabel, deployTargets, uiExpoAction, desktopMode,
+    ...(ciWaiver && { ciWaiver }),
     overrides: {
       waiveCi,
       includeValidationSuiteIds: refinements.includeSuiteIds,
@@ -167,7 +183,7 @@ export function validateReleaseDispatch(input) {
 
 /** @param {Record<string, string | undefined>} env */
 export function validateReleaseDispatchFromEnvironment(env) {
-  return validateReleaseDispatch({
+  const result = validateReleaseDispatch({
     authorizedPromotionSourceSha: env.AUTHORIZED_PROMOTION_SOURCE_SHA,
     resumeRunId: env.RESUME_RUN_ID,
     operationId: env.HMAINT_OPERATION_ID,
@@ -189,40 +205,28 @@ export function validateReleaseDispatchFromEnvironment(env) {
     waiveValidationSuites: env.WAIVE_VALIDATION_SUITES,
     overrideReason: env.OVERRIDE_REASON,
   });
+  return { ...result, forceDeploy: env.FORCE_DEPLOY === 'true',
+    publishUiWeb: env.VALIDATION_PROFILE === 'hotfix'
+      ? env.HOTFIX_PUBLISH_UI_WEB === 'true' : env.PUBLISH_UI_WEB !== 'false' };
 }
 
-/** Hosted admission uses the same canonical analysis as the public planner. */
-export async function admitHostedReleaseDispatch(env, repositoryRoot = process.cwd()) {
+/** Hosted admission consumes the analysis from the read-only runner. */
+export function admitHostedReleaseDispatch(env, { repositoryRoot, hotfixAnalysis }) {
   const result = validateReleaseDispatchFromEnvironment(env);
-  if (env.VALIDATION_PROFILE !== 'hotfix' || env.RELEASE_DISPATCH_ADMITTED === 'true') return {
-    ...result, baseSha: text(env.PLANNING_BASE_SHA) || (env.RELEASE_DISPATCH_ADMITTED === 'true' ? ''
-      : resolveRemoteReleasePlanningRefs({repoRoot: repositoryRoot, branchNames: [result.baseRef], tagPrefixes: []}).branches[result.baseRef]),
-    uiExpoAction: text(env.UI_EXPO_ACTION) || 'none',
-    desktopMode: text(env.DESKTOP_MODE) || 'none', publishUiWeb: env.PUBLISH_UI_WEB !== 'false',
+  if (env.VALIDATION_PROFILE !== 'hotfix') return {
+    ...result,
+    baseSha: resolveRemoteReleasePlanningRefs({ repoRoot: repositoryRoot, branchNames: [result.baseRef], tagPrefixes: [] }).branches[result.baseRef],
   };
-  const source = await resolveAuthorizedReleaseSource({
-    repoRoot: repositoryRoot, remoteUrl: 'origin', sourceRef: result.sourceRef,
-    authorizedSha: text(env.AUTHORIZED_PROMOTION_SOURCE_SHA), allowSourceAncestor: true,
-  });
-  const analysis = await analyzeHotfixRelease({ repositoryRoot, baseRef: result.baseRef, head: source.sha, repository: env.GITHUB_REPOSITORY });
-  return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {uiExpoAction: text(env.UI_EXPO_ACTION), desktopMode: text(env.DESKTOP_MODE),
-    prepared: Boolean(text(env.HMAINT_OPERATION_ID)), publishUiWeb: env.HOTFIX_PUBLISH_UI_WEB === 'true'}) };
+  if (!hotfixAnalysis) throw new Error('[release] missing isolated hotfix analysis');
+  return admitPreparedHotfix(result, JSON.parse(hotfixAnalysis), Boolean(text(env.HMAINT_OPERATION_ID)));
 }
 
-export async function main() {
-  const result = await admitHostedReleaseDispatch(process.env);
-  if (process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, [
-      `mode=${result.mode}`, `source_ref=${result.sourceRef}`, `source_branch=${result.sourceBranch ?? result.sourceRef}`,
-      `base_ref=${result.baseRef}`, `base_sha=${result.baseSha}`, `compare_label=${result.compareLabel}`,
-      `deploy_targets=${result.deployTargets.join(',')}`, `ui_expo_action=${result.uiExpoAction}`,
-      `desktop_mode=${result.desktopMode}`, `publish_ui_web=${result.publishUiWeb}`, '',
-    ].join('\n'), 'utf8');
-  } else {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+export function admitPreparedHotfix(result, analysis, prepared = true) {
+  if (analysis?.head !== result.sourceRef || analysis.baseRef !== result.baseRef || !SHA.test(analysis.base)) {
+    throw new Error('[release] isolated hotfix analysis does not match the authorized source SHA and base ref');
   }
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  main().catch((error) => { process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`); process.exitCode = 1; });
+  return { ...result, baseSha: analysis.base, ...resolveHotfixReleasePlan(analysis, result.deployTargets, {
+    uiExpoAction: result.uiExpoAction, desktopMode: result.desktopMode,
+    prepared, publishUiWeb: result.publishUiWeb,
+  }) };
 }

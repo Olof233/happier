@@ -17,6 +17,7 @@ export type {
   AgentMessageHandler,
   AgentBackend,
   AgentBackendConfig,
+  AgentPromptAcceptance,
   AgentCancelOptions,
   AcpAgentConfig,
   McpServerConfig,

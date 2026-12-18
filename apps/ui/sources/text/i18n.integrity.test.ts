@@ -19,6 +19,11 @@ import {
 } from '../../tools/i18n/translationAudit';
 
 const IGNORED_UNTRANSLATED_KEYS = new Set([
+    // Provider product names are global nouns and intentionally stay identical.
+    'desktopLocalChat.providerCodex',
+    'desktopLocalChat.providerClaudeCode',
+    'desktopLocalChat.providerOpencode',
+
     'promptLibrary.supportingFilePathPlaceholder',
     'files.sourceControlOperations.update.remotes.namePlaceholder',
     'settingsSession.handoff.includeIgnoredMode.globsPlaceholder',

@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import {createNoticeDelivery} from './noticeDelivery';
-const notice={key:'key',sourceId:'a',sessionId:'same',sessionKey:'a\0same',runId:'r',kind:'completed' as const,sequence:2,sourceName:'Source'};
+const notice={key:'key',sourceId:'a',sourceAdapter:'test',sessionId:'same',sessionKey:'a\0same',runId:'r',kind:'completed' as const,sequence:2,sourceName:'Source'};
 test('unsupported/failed transport is false, successful delivery navigates exact local source namespace',async()=>{
  let calls=0;const unavailable=createNoticeDelivery({isSupported:()=>false,create:()=>{throw Error('must not create')}},()=>calls++);
  assert.equal(await unavailable.deliver(notice),false);assert.equal(calls,0);

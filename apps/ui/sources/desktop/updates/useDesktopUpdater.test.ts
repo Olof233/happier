@@ -10,6 +10,10 @@ type TauriInvoke = (command: string, args?: Record<string, unknown>) => unknown 
 type EventHandler = (event: { payload: unknown }) => void;
 
 const UPDATE_CHECKS_ENV = 'EXPO_PUBLIC_HAPPIER_DESKTOP_UPDATES_ENABLED';
+const desktopLocalModeState = vi.hoisted(() => ({ value: false }));
+vi.mock('@/utils/platform/desktopLocalMode', () => ({
+    isDesktopLocalMode: () => desktopLocalModeState.value,
+}));
 const originalUpdateChecksEnv = process.env[UPDATE_CHECKS_ENV];
 const originalDevFlag = (globalThis as { __DEV__?: boolean }).__DEV__;
 const HOUR_MS = 60 * 60 * 1000;
@@ -90,6 +94,7 @@ describe('desktop app updater (one owner for every surface)', () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(new Date('2026-09-25T10:00:00Z'));
         process.env[UPDATE_CHECKS_ENV] = '1';
+        desktopLocalModeState.value = false;
         clearDesktopGlobals();
     });
 
@@ -116,6 +121,17 @@ describe('desktop app updater (one owner for every surface)', () => {
         await settle();
         expect(invoke).not.toHaveBeenCalled();
         expect(dev.getCurrent()?.phase).toBe('idle');
+    });
+
+    it('stays idle in desktop local mode even when updates are configured', async () => {
+        const invoke = vi.fn(async () => offer('1.2.0'));
+        installDesktop(invoke);
+        desktopLocalModeState.value = true;
+        store = createDesktopUpdaterStore();
+        const hook = await renderHook(() => useDesktopUpdater(store));
+        await settle();
+        expect(invoke).not.toHaveBeenCalled();
+        expect(hook.getCurrent()?.phase).toBe('idle');
     });
 
     it('never checks from the pet overlay webview: the main window owns the one pending update', async () => {

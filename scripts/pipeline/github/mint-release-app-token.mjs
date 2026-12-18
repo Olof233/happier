@@ -1,6 +1,6 @@
 import { sign } from 'node:crypto';
 
-export async function mintReleaseAppToken(repository, env, contents) {
+export async function mintReleaseAppToken(repository, env, contents, { actions = 'write', workflows } = {}) {
   const id = env.RELEASE_BOT_APP_ID;
   const key = env.RELEASE_BOT_PRIVATE_KEY;
   if (!id || !key) throw new Error('[release] the release-bot App ID and private key are required');
@@ -21,7 +21,7 @@ export async function mintReleaseAppToken(repository, env, contents) {
   };
   const installation = await request(`/repos/${repository}/installation`);
   const { token, expires_at } = await request(`/app/installations/${installation.id}/access_tokens`, {
-    repositories: [repository.split('/')[1]], permissions: { contents, actions: 'write' },
+    repositories: [repository.split('/')[1]], permissions: { contents, ...(actions && { actions }), ...(workflows && { workflows }) },
   });
   const expiresAt = Date.parse(expires_at);
   if (!token || !Number.isFinite(expiresAt)) throw new Error('[release] release-bot token or expiry was not returned');
@@ -34,7 +34,11 @@ export function createReleaseAppTokenProvider(repository, credentials, mode) {
   return async () => {
     // A watch poll can run every 30 seconds. Refresh within a minute of the API expiry.
     if (!current || current.expiresAt - Date.now() <= 60_000) {
-      minting ??= mintReleaseAppToken(repository, credentials(), mode === 'hosted' ? 'read' : 'write')
+      // Local publishers create tags and refs. GitHub refuses one on a source whose workflow files
+      // no branch still has, unless the token can also write workflows.
+      minting ??= (mode === 'hosted'
+        ? mintReleaseAppToken(repository, credentials(), 'read')
+        : mintReleaseAppToken(repository, credentials(), 'write', { workflows: 'write' }))
         .then((result) => { current = result; })
         .finally(() => { minting = undefined; });
       await minting;

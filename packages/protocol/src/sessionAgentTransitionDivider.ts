@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BackendTargetRefSchema, buildBackendTargetKey, matchesBackendTargetAgentId, type BackendTargetRefV1 } from './backendTargets/backendTargetRef.js';
 import { SessionHandoffContextV1Schema, WorkspaceHandoffFactsV1Schema } from './sessionHandoffContext.js';
+import { SessionWorkStateV1Schema } from './sessionWorkState/sessionWorkStateV1.js';
 import { lazySchema } from './lazySchema.js';
 
 /**
@@ -92,6 +93,13 @@ export const SessionAgentTransitionDividerV1Schema = lazySchema(() => z
     handoffContext: SessionHandoffContextV1Schema.optional(),
     /** Workspace facts captured for the activation brief, if any. */
     workspaceFacts: WorkspaceHandoffFactsV1Schema.optional(),
+    /**
+     * The display-safe work-state snapshot the departing Agent held at the
+     * boundary. Structured boundary content, not transcript history: it lets a
+     * rebuild show the tasks/todos the target was actually given after the
+     * cutover clears the Agent-scoped live field.
+     */
+    workState: SessionWorkStateV1Schema.optional(),
   })
   .strict().superRefine((divider, ctx) => {
     if (divider.fromBackendTarget && !matchesBackendTargetAgentId(divider.fromBackendTarget, divider.fromAgentId)) {
@@ -122,7 +130,8 @@ export function isSameSessionAgentTransitionDividerV1(
     && left.sourceCutoffSeqInclusive === right.sourceCutoffSeqInclusive
     && left.returningAgentLastSeenSeqInclusive === right.returningAgentLastSeenSeqInclusive
     && JSON.stringify(left.handoffContext ?? null) === JSON.stringify(right.handoffContext ?? null)
-    && JSON.stringify(left.workspaceFacts ?? null) === JSON.stringify(right.workspaceFacts ?? null);
+    && JSON.stringify(left.workspaceFacts ?? null) === JSON.stringify(right.workspaceFacts ?? null)
+    && JSON.stringify(left.workState ?? null) === JSON.stringify(right.workState ?? null);
 }
 
 function sameBackendTarget(left: BackendTargetRefV1 | undefined, right: BackendTargetRefV1 | undefined): boolean {

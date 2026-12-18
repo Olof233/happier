@@ -39,6 +39,7 @@ import {
 } from '@/daemon/spawn/pendingFirstInput'
 import { logger } from '@/ui/logger'
 import { createCurrentSessionView } from '@/api/session/createCurrentSessionView'
+import { attachWorkspaceGitBaselineToNewSessionMetadata } from '@/agent/runtime/workspaceGitBaselineMetadata'
 
 export interface InitializeBackendRunSessionOptions {
   api: Pick<ApiClient, 'getOrCreateSession' | 'sessionSyncClient'>
@@ -118,6 +119,7 @@ type InitializeBackendRunSessionDeps = {
   sendTerminalFallbackMessageIfNeededFn?: typeof sendTerminalFallbackMessageIfNeeded
   nowFn?: () => number
   createSessionRuntimeActivityFn?: typeof createSessionRuntimeActivity
+  attachWorkspaceGitBaselineToNewSessionMetadataFn?: typeof attachWorkspaceGitBaselineToNewSessionMetadata
 }
 
 export type BackendRunRuntimeActivityPreparation = Readonly<{
@@ -231,6 +233,8 @@ export async function initializeBackendRunSession(
   const persistTerminalAttachmentInfoIfNeededFn = deps.persistTerminalAttachmentInfoIfNeededFn ?? persistTerminalAttachmentInfoIfNeeded
   const sendTerminalFallbackMessageIfNeededFn = deps.sendTerminalFallbackMessageIfNeededFn ?? sendTerminalFallbackMessageIfNeeded
   const nowFn = deps.nowFn ?? (() => Date.now())
+  const attachWorkspaceGitBaselineToNewSessionMetadataFn = deps.attachWorkspaceGitBaselineToNewSessionMetadataFn
+    ?? attachWorkspaceGitBaselineToNewSessionMetadata
   if (opts.runtimeActivityLifecycle && opts.runtimeActivityPreparation) {
     await opts.runtimeActivityLifecycle.dispose().catch(() => {})
     throw new Error('Provide either a prepared runtime Activity lifecycle or contributor preparation, not both')
@@ -418,6 +422,10 @@ export async function initializeBackendRunSession(
   }
 
   const metadata = pendingFirstInputCommitter.prepareNewSessionMetadata(opts.metadata)
+  await attachWorkspaceGitBaselineToNewSessionMetadataFn({
+    metadata,
+    directory: metadata.path,
+  })
   const response = await opts.api.getOrCreateSession({
     tag: opts.sessionTag,
     metadata,

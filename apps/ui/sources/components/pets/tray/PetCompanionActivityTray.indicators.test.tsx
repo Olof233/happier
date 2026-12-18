@@ -3,7 +3,11 @@ import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import type { PetCompanionTrayItem } from '@/components/pets/activity';
+import {
+    resolvePetCompanionTrayItemIdentity,
+    type PetCompanionTrayItem,
+} from '@/components/pets/activity';
+import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 
 vi.mock('react-native', async (importOriginal) => {
     const actual = await importOriginal<typeof import('react-native')>();
@@ -91,5 +95,70 @@ describe('PetCompanionActivityTray external indicators', () => {
         expect(screen.findByTestId('desktop-pet-overlay-tray-unread-dot-native-waiting')).toBeNull();
         expect(screen.findByTestId('desktop-pet-overlay-tray-status-native-waiting')?.props['data-pet-status-icon'])
             .toBe('clock');
+    });
+
+    it('keeps same-id tasks from different sources and machines separate with their own indicators', async () => {
+        const sourceA: PetCompanionTrayItem = {
+            ...externalItem,
+            id: 'external:machine-a:source-a:shared',
+            dismissKey: 'external:machine-a:source-a:shared',
+            sessionId: 'shared-session',
+            machineId: 'machine-a',
+            sourceId: 'source-a',
+            sourceAdapter: 'codex',
+            nativeSessionId: 'shared-session',
+            runId: 'run-a',
+            sourceName: 'Codex A',
+            sourceColor: '#aa3300',
+            status: 'waiting',
+            waiting: true,
+            unread: false,
+            actions: { open: true, dismiss: true, quickReply: false },
+        };
+        const sourceB: PetCompanionTrayItem = {
+            ...sourceA,
+            id: 'external:machine-b:source-b:shared',
+            dismissKey: 'external:machine-b:source-b:shared',
+            machineId: 'machine-b',
+            sourceId: 'source-b',
+            sourceAdapter: 'claude-code',
+            runId: 'run-b',
+            sourceName: 'Claude B',
+            sourceColor: '#3366cc',
+            status: 'review',
+            waiting: false,
+            unread: true,
+            actions: { open: true, dismiss: true, quickReply: false },
+        };
+        const keyA = resolvePetCompanionTrayItemIdentity(sourceA);
+        const keyB = resolvePetCompanionTrayItemIdentity(sourceB);
+        expect(keyA).not.toBe(keyB);
+        const suffixA = `shared-session-${toTestIdSafeValue(keyA)}`;
+        const suffixB = `shared-session-${toTestIdSafeValue(keyB)}`;
+        const screen = await renderScreen(
+            <PetCompanionActivityTray
+                items={[sourceA, sourceB]}
+                open
+                expanded
+                onOpenItem={() => {}}
+                onDismissItem={() => {}}
+                onQuickReply={() => {}}
+            />,
+        );
+
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-item-${suffixA}`)?.props['data-pet-source-id']).toBe('source-a');
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-item-${suffixA}`)?.props['data-pet-machine-id']).toBe('machine-a');
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-item-${suffixB}`)?.props['data-pet-source-id']).toBe('source-b');
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-item-${suffixB}`)?.props['data-pet-machine-id']).toBe('machine-b');
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-status-${suffixA}`)?.props['data-pet-status-icon']).toBe('clock');
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-status-${suffixB}`)?.props['data-pet-status-icon']).toBe('check-circle');
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-unread-dot-${suffixA}`)).toBeNull();
+        expect(screen.findByTestId(`desktop-pet-overlay-tray-unread-dot-${suffixB}`)).not.toBeNull();
+        expect(
+            StyleSheet.flatten(screen.findByTestId(`desktop-pet-overlay-tray-source-accent-${suffixA}`)?.props.style)?.backgroundColor,
+        ).toBe('#aa3300');
+        expect(
+            StyleSheet.flatten(screen.findByTestId(`desktop-pet-overlay-tray-source-accent-${suffixB}`)?.props.style)?.backgroundColor,
+        ).toBe('#3366cc');
     });
 });

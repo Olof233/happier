@@ -6,6 +6,7 @@ import type { Message, ToolCallMessage } from '@/sync/domains/messages/messageTy
 import { SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '@/sync/domains/session/attention/deriveSessionRuntimePresentationState';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { createReducer } from '@/sync/reducer/reducer';
 import type { SessionMessages } from '@/sync/store/domains/messages';
 
@@ -2786,6 +2787,82 @@ describe('usePetCompanionActivityModel', () => {
                 staleHeartbeatSession.id,
             ]);
 
+            await hook.unmount();
+        } finally {
+            storage.setState(previousState, true);
+        }
+    });
+
+    it('recomputes managed provider identity when the session list renderable projection moves to a new turn', async () => {
+        const previousState = storage.getState();
+        const makeSession = (turnId: string, providerTurnId: string) => createSessionFixture({
+            id: 'renderable-provider-turn-session',
+            active: true,
+            seq: 1,
+            createdAt: 1_000,
+            updatedAt: 2_000,
+            activeAt: 2_000,
+            metadata: {
+                path: '/repo',
+                flavor: 'codex',
+                machineId: 'machine-pin',
+                codexSessionId: 'native-codex-1',
+            } as Session['metadata'],
+            thinking: true,
+            thinkingAt: 2_000,
+            latestTurnId: turnId,
+            sessionTurns: {
+                v: 1,
+                sessionId: 'renderable-provider-turn-session',
+                latestTurnId: turnId,
+                updatedAt: 2_000,
+                turns: [{
+                    turnId,
+                    providerTurnId,
+                    status: 'in_progress',
+                    startedAt: 2_000,
+                    updatedAt: 2_000,
+                }],
+            },
+        });
+        const firstSession = makeSession('turn-1', 'provider-turn-1');
+        const firstRenderable = buildSessionListRenderableFromSession(firstSession);
+        const secondRenderable = buildSessionListRenderableFromSession(makeSession('turn-2', 'provider-turn-2'));
+
+        try {
+            storage.setState((state) => ({
+                ...state,
+                isDataReady: true,
+                sessions: {},
+                sessionListRenderables: {
+                    [firstRenderable.id]: firstRenderable,
+                },
+            }));
+
+            const hook = await renderHook(() => usePetCompanionActivityModel(), {
+                flushOptions: { cycles: 1, turns: 4 },
+            });
+            expect(hook.getCurrent().trayItems[0]).toMatchObject({
+                sessionId: firstRenderable.id,
+                sourceAdapter: 'codex',
+                nativeSessionId: 'native-codex-1',
+                runId: 'provider-turn-1',
+            });
+
+            await act(async () => {
+                storage.setState((state) => ({
+                    ...state,
+                    sessionListRenderables: {
+                        [secondRenderable.id]: secondRenderable,
+                    },
+                }));
+            });
+
+            expect(hook.getCurrent().trayItems[0]).toMatchObject({
+                sessionId: secondRenderable.id,
+                nativeSessionId: 'native-codex-1',
+                runId: 'provider-turn-2',
+            });
             await hook.unmount();
         } finally {
             storage.setState(previousState, true);

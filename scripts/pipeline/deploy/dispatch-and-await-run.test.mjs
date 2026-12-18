@@ -1,6 +1,72 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+test('reruns a confirmed hosted acquisition failure once and keeps real job failures terminal', async (t) => {
+  const { awaitHostedRun, dispatchAndAwaitRun, HostedRunFailedError } = await import('./dispatch-and-await-run.mjs');
+  const repository = 'happier-dev/happier';
+  const unacquired = {
+    id: 42, run_id: 123, status: 'completed', conclusion: 'cancelled',
+    runner_id: 0, steps: [], check_run_url: 'https://api.github.com/repos/happier-dev/happier/check-runs/42',
+  };
+  const reportFailure = {
+    name: 'CI result summary (all lanes)', conclusion: 'failure', runner_id: 17,
+    steps: [
+      { name: 'Collect every lane conclusion', conclusion: 'failure' },
+      { name: 'Upload machine-readable CI summary', conclusion: 'success' },
+    ],
+  };
+  const cases = [
+    { name: 'release build succeeds on its second attempt', success: true },
+    { name: 'second attempt also abandons the runner', secondConclusion: 'failure' },
+    { name: 'CI reporter re-runs with its installer', reporter: reportFailure, success: true },
+    { name: 'an ordinary failure stays red', jobs: [{ ...unacquired, conclusion: 'failure', runner_id: 8, steps: [{ name: 'Smoke' }] }] },
+    { name: 'a cancelled job that started stays red', jobs: [{ ...unacquired, runner_id: 8, steps: [{ name: 'Smoke' }] }] },
+    { name: 'manual cancellation with no runner stays red', annotations: [] },
+    { name: 'a real failure next to the no-runner job stays red', jobs: [unacquired, { ...reportFailure, name: 'Installer Smoke (Windows)' }], reporter: reportFailure },
+    { name: 'a completed run already at attempt two stays red', startAttempt: 2 },
+    { name: 'a refused rerun keeps the original terminal outcome', denyRerun: true },
+  ];
+  for (const fixture of cases) await t.test(fixture.name, async () => {
+    let reruns = 0;
+    let attempt = fixture.startAttempt ?? 1;
+    let readSecondAttempt = false;
+    const jobs = fixture.jobs ?? [unacquired, ...(fixture.reporter ? [fixture.reporter] : [])];
+    const command = async (args, body) => {
+      if (body) return '{"workflow_run_id":123}';
+      const path = args.at(-1);
+      if (path.endsWith('/actions/jobs/42/rerun')) {
+        reruns++;
+        if (fixture.denyRerun) throw new Error('HTTP 403');
+        attempt = 2;
+        return '';
+      }
+      if (args.some((arg) => arg.includes('/attempts/1/jobs'))) return JSON.stringify([{ jobs }]);
+      readSecondAttempt ||= args.some((arg) => arg.endsWith('/actions/runs/123/attempts/2'));
+      const conclusion = attempt === 2 && reruns ? fixture.secondConclusion ?? 'success' : 'failure';
+      return JSON.stringify({ status: 'completed', conclusion, run_attempt: attempt });
+    };
+    const options = {
+      repository, command,
+      runnerRetry: {
+        readChecks: async (args) => {
+          assert.ok(args.some((arg) => arg.includes('/check-runs/42/annotations')));
+          return JSON.stringify([fixture.annotations ?? [
+            { message: 'The job was not acquired by Runner of type hosted even after multiple attempts' },
+          ]]);
+        },
+        ...(fixture.reporter && { ciSummary: true, resolveRerunCommand: async () => command }),
+      },
+    };
+    const result = fixture.reporter
+      ? awaitHostedRun({ id: 123, url: `https://github.com/${repository}/actions/runs/123` }, options)
+      : dispatchAndAwaitRun('release.yml', { nodes: 'desktop:build-darwin-aarch64' }, { ...options, ref: 'dev' });
+    if (fixture.success) assert.equal((await result).conclusion, 'success');
+    else await assert.rejects(result, (error) => error instanceof HostedRunFailedError && error.conclusion === 'failure');
+    assert.equal(reruns, fixture.success || fixture.secondConclusion || fixture.denyRerun ? 1 : 0);
+    assert.equal(readSecondAttempt, Boolean(fixture.success || fixture.secondConclusion));
+  });
+});
+
 test('dispatch acknowledges the exact run before waiting and uses its terminal conclusion', async () => {
   const { dispatchAndAwaitRun } = await import('./dispatch-and-await-run.mjs');
   const calls = [];
@@ -30,7 +96,7 @@ test('dispatch acknowledges the exact run before waiting and uses its terminal c
   finish('');
   assert.equal((await result).conclusion, 'success');
   assert.match(calls[0].join(' '), /release\.yml\/dispatches/);
-  assert.match(calls.at(-1).join(' '), /actions\/runs\/123$/);
+  assert.match(calls.at(-1)[1], /actions\/runs\/123$/);
 });
 
 test('dev npm can return its exact dispatch identity and later reattach without dispatching', async () => {
@@ -49,7 +115,7 @@ test('dev npm can return its exact dispatch identity and later reattach without 
   const result = await awaitHostedRun(detached, { repository, command });
   assert.equal(result.conclusion, 'success');
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1], ['api', `repos/${repository}/actions/runs/123`]);
+  assert.deepEqual(calls[1], ['api', `repos/${repository}/actions/runs/123`, '--include']);
 });
 
 test('watching leaves room in the API budget and pauses before restarting a dropped watch', async (t) => {
@@ -94,6 +160,46 @@ test('a secondary rate limit is retried and an authorization refusal is surfaced
   await assert.rejects(awaitHostedRun(run, { repository: 'happier-dev/happier', command: async () => { throw denied; } }), denied);
 });
 
+test('run lookups retry primary rate limits at the advertised reset or Retry-After', async (t) => {
+  const { awaitHostedRun } = await import('./dispatch-and-await-run.mjs');
+  const now = 1_800_000_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: now * 1_000 });
+  const errors = [
+    { stderr: 'gh: API rate limit exceeded (HTTP 403)',
+      stdout: `HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: ${now + 5}\r\n\r\n` },
+    { stderr: 'gh: HTTP 429',
+      stdout: 'HTTP/2.0 429 Too Many Requests\r\nRetry-After: 3\r\n\r\n' },
+  ];
+  const run = { id: 123, url: 'https://example.test/123' };
+  const path = 'repos/happier-dev/happier/actions/runs/123';
+  const calls = [];
+  const result = awaitHostedRun(run, {
+    repository: 'happier-dev/happier',
+    command: async (args) => {
+      calls.push(args);
+      const error = errors.shift();
+      if (error) throw Object.assign(new Error('gh failed'), error);
+      return 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"status":"completed","conclusion":"success"}';
+    },
+  });
+  let failure;
+  result.catch((error) => { failure = error; });
+  await new Promise(setImmediate);
+  assert.ifError(failure);
+  t.mock.timers.tick(4_999);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [['api', path, '--include']]);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(2_999);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await result, { ...run, conclusion: 'success' });
+  assert.equal(calls.length, 3);
+});
+
 test('a long wait reads the accepted run with current credentials at each poll', async (t) => {
   const { awaitHostedRun } = await import('./dispatch-and-await-run.mjs');
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -112,7 +218,66 @@ test('a long wait reads the accepted run with current credentials at each poll',
   result.catch(() => {});
   await new Promise(setImmediate);
   assert.deepEqual(keys, [1]);
-  t.mock.timers.tick(30_000);
+  t.mock.timers.tick(9_999);
+  await new Promise(setImmediate);
+  assert.deepEqual(keys, [1]);
+  t.mock.timers.tick(1);
   assert.equal((await result).conclusion, 'success');
   assert.deepEqual(keys, [1, 2]);
+});
+
+test('a newly dispatched run can become readable after a 404 and survive a 500 after watch', async (t) => {
+  const { dispatchAndAwaitRun } = await import('./dispatch-and-await-run.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const lookups = [404, 'in_progress', 500, 'in_progress', 'completed'];
+  const pending = dispatchAndAwaitRun('deploy.yml', {}, {
+    repository: 'happier-dev/happier',
+    ref: 'deploy/production/server',
+    command: async (args) => {
+      calls.push(args);
+      if (args.includes('POST')) return '{"workflow_run_id":123}';
+      if (args[0] === 'run') return '';
+      const status = lookups.shift();
+      if (typeof status === 'number') throw Object.assign(new Error('gh failed'), { stderr: `HTTP ${status}` });
+      return JSON.stringify({ status, conclusion: 'success' });
+    },
+  });
+  pending.catch(() => {});
+  for (const watchCount of [0, 1, 1, 2]) {
+    await new Promise(setImmediate);
+    assert.equal(calls.filter(([command]) => command === 'run').length, watchCount);
+    t.mock.timers.tick(2_000);
+  }
+  assert.equal((await pending).conclusion, 'success');
+  assert.equal(lookups.length, 0);
+});
+
+test('hosted dispatch surfaces failures and requires a returned run identity', async () => {
+  const { dispatchAndAwaitRun, HostedRunFailedError } = await import('./dispatch-and-await-run.mjs');
+  const repository = 'happier-dev/happier';
+  const ref = 'deploy/production/server';
+  const unauthorized = Object.assign(new Error('gh failed'), { stderr: 'HTTP 401' });
+  await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+    repository, ref, command: async () => { throw unauthorized; },
+  }), unauthorized);
+  await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+    repository, ref, command: async () => '{}',
+  }), /did not return a workflow run ID/u);
+
+  for (const conclusion of ['failure', 'cancelled']) {
+    await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+      repository, ref,
+      command: async (args) => args.includes('POST') ? '{"workflow_run_id":123}'
+        : JSON.stringify({ status: 'completed', conclusion }),
+    }), (error) => error instanceof HostedRunFailedError && error.conclusion === conclusion);
+  }
+  await assert.rejects(dispatchAndAwaitRun('deploy.yml', {}, {
+    repository, ref,
+    command: async (args) => {
+      if (args.includes('POST')) return '{"workflow_run_id":123}';
+      assert.deepEqual(args, ['api', `repos/${repository}/actions/runs/123`, '--include']);
+      throw unauthorized;
+    },
+  }), unauthorized);
 });

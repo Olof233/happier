@@ -36,18 +36,15 @@ function assertTrustedControl(job, localStepName) {
 test('secret-bearing local release control is pinned to the called workflow repository and SHA', () => {
   const promote = workflow('promote-branch.yml').jobs;
   const deploy = workflow('deploy.yml').jobs;
-  const publish = workflow('publish-github-release.yml').jobs;
 
   assertTrustedControl(promote.release_actor_guard, 'Authorize release actor');
   assertTrustedControl(promote.promote, 'Promote branch (pipeline)');
   assertTrustedControl(deploy.release_actor_guard, 'Authorize release actor');
-  assertTrustedControl(deploy.deploy, 'Trigger deploy webhook(s)');
-  assertTrustedControl(publish.release_actor_guard, 'Authorize release actor');
-  assertTrustedControl(publish.publish, 'Publish GitHub release (pipeline)');
+  assertTrustedControl(deploy.deploy, 'Deploy exact hosted images');
 });
 
 test('release shell steps receive GitHub inputs and outputs only through environment variables', () => {
-  for (const name of ['promote-branch.yml', 'deploy.yml', 'publish-github-release.yml']) {
+  for (const name of ['promote-branch.yml', 'deploy.yml']) {
     const parsed = workflow(name);
     for (const [jobName, job] of Object.entries(parsed.jobs ?? {})) {
       for (const candidate of job?.steps ?? []) {
@@ -60,38 +57,6 @@ test('release shell steps receive GitHub inputs and outputs only through environ
       }
     }
   }
-});
-
-test('channel release planning keeps dispatch data out of shell source and uses read-only permissions', () => {
-  const release = workflow('release-channel-plan.yml');
-  assert.equal(release.jobs?.release_actor_guard, undefined);
-  assert.equal(release.jobs?.trusted_ref_guard, undefined);
-  assert.equal(release.jobs.plan.permissions.contents, 'read');
-  const plan = release.jobs?.plan;
-  assert.ok(plan, 'missing release plan job');
-  assert.equal(plan.permissions?.contents, 'read');
-
-  for (const candidate of plan.steps ?? []) {
-    if (typeof candidate?.run !== 'string') continue;
-    assert.doesNotMatch(
-      candidate.run,
-      /\$\{\{\s*(?:inputs\.|steps\.[^.]+\.outputs\.)/,
-      `release-channel.yml plan/${candidate.name} must transport dispatch and step-output data through env`,
-    );
-  }
-});
-
-test('publish artifact data cannot overwrite trusted release control', () => {
-  const publishJob = workflow('publish-github-release.yml').jobs.publish;
-  const validate = step(publishJob, 'Validate publish inputs');
-  const download = step(publishJob, 'Download release assets artifact');
-  const publisher = step(publishJob, 'Publish GitHub release (pipeline)');
-
-  assert.ok(publishJob.steps.indexOf(validate) < publishJob.steps.indexOf(download));
-  assert.ok(publishJob.steps.indexOf(download) < publishJob.steps.indexOf(publisher));
-  assert.equal(validate.env?.INPUT_ASSETS_ARTIFACT_PATH, '${{ inputs.assets_artifact_path }}');
-  assert.match(validate.run, /dist\/\*/);
-  assert.match(validate.run, /git check-ref-format/);
 });
 
 function renderExpressions(run, replacements) {
@@ -150,7 +115,7 @@ function runValidation(run, env) {
   }
 }
 
-test('workflow boundaries reject malicious refs, release metadata, and deploy targets', () => {
+test('workflow boundaries reject malicious refs and deploy targets', () => {
   const injection = 'safe"; printf injected > "$INJECTION_MARKER"; #';
 
   const promoteValidation = step(workflow('promote-branch.yml').jobs.promote, 'Validate inputs').run;
@@ -175,34 +140,6 @@ test('workflow boundaries reject malicious refs, release metadata, and deploy ta
   });
   assert.notEqual(promoteResult.status, 0, 'malicious source ref must be rejected');
 
-  const publishValidation = step(workflow('publish-github-release.yml').jobs.publish, 'Validate publish inputs').run;
-  const publishBaseEnv = {
-    INPUT_TAG: 'ui-desktop-preview',
-    INPUT_TITLE: 'Release title',
-    INPUT_TARGET_SHA: '0123456789abcdef0123456789abcdef01234567',
-    INPUT_PRERELEASE: 'true',
-    INPUT_ROLLING_TAG: 'true',
-    INPUT_GENERATE_NOTES: 'false',
-    INPUT_CLOBBER: 'true',
-    INPUT_PRUNE_ASSETS: 'true',
-    INPUT_ASSETS: '',
-    INPUT_ASSETS_DIR: 'dist/release-assets',
-    INPUT_ASSETS_ARTIFACT: 'release-assets',
-    INPUT_ASSETS_ARTIFACT_PATH: 'dist/release-assets',
-  };
-  const validPublishResult = runValidation(publishValidation, publishBaseEnv);
-  assert.equal(validPublishResult.status, 0, validPublishResult.stderr);
-  const maliciousTagResult = runValidation(publishValidation, {
-    ...publishBaseEnv,
-    INPUT_TAG: injection,
-  });
-  assert.notEqual(maliciousTagResult.status, 0, 'malicious release tag must be rejected');
-  const traversalResult = runValidation(publishValidation, {
-    ...publishBaseEnv,
-    INPUT_ASSETS_ARTIFACT_PATH: 'dist/../scripts',
-  });
-  assert.notEqual(traversalResult.status, 0, 'artifact traversal into trusted control must be rejected');
-
   const deployValidation = step(workflow('deploy.yml').jobs.deploy, 'Resolve target (env + component)').run;
   const validDeployResult = runValidation(deployValidation, {
     EVENT_NAME: 'workflow_call',
@@ -222,7 +159,7 @@ test('workflow boundaries reject malicious refs, release metadata, and deploy ta
   assert.notEqual(deployResult.status, 0, 'malicious deploy component must be rejected');
 });
 
-test('malicious branch and release inputs remain opaque publisher arguments', () => {
+test('malicious branch inputs remain opaque publisher arguments', () => {
   const injection = 'safe"; printf injected > "$INJECTION_MARKER"; #';
   const promoteRun = step(workflow('promote-branch.yml').jobs.promote, 'Promote branch (pipeline)').run;
   assertMaliciousInputRemainsData({
@@ -248,58 +185,5 @@ test('malicious branch and release inputs remain opaque publisher arguments', ()
     },
   });
 
-  const publishRun = step(workflow('publish-github-release.yml').jobs.publish, 'Publish GitHub release (pipeline)').run;
-  assertMaliciousInputRemainsData({
-    run: publishRun,
-    replacements: {
-      'inputs.tag': injection,
-      'inputs.title': 'Release title',
-      'inputs.target_sha': '0123456789abcdef0123456789abcdef01234567',
-      'inputs.prerelease': 'true',
-      'inputs.rolling_tag': 'true',
-      'inputs.generate_notes': 'false',
-      'inputs.clobber': 'true',
-      'inputs.prune_assets': 'true',
-    },
-    env: {
-      INPUT_TAG: injection,
-      INPUT_TITLE: 'Release title',
-      INPUT_TARGET_SHA: '0123456789abcdef0123456789abcdef01234567',
-      INPUT_PRERELEASE: 'true',
-      INPUT_ROLLING_TAG: 'true',
-      INPUT_GENERATE_NOTES: 'false',
-      INPUT_CLOBBER: 'true',
-      INPUT_PRUNE_ASSETS: 'true',
-      NOTES: 'notes',
-      ASSETS: '',
-      assets_dir: '',
-      release_message: '',
-    },
-  });
-});
 
-
-test('release decision steps use workflow control bytes while the candidate remains their data context', () => {
-  const source = workflow('release-source-validation.yml').jobs;
-  const decisions = [
-    [source.source_plan, 'compute-changed-components.mjs'],
-    [source.ci, 'verify-existing-ci.mjs'],
-  ];
-  const proof = source.source_contracts.steps.find((candidate) => candidate.run?.includes('--source-contract-reuse'));
-  if (proof) decisions.push([source.source_contracts, 'classify-source-ci-paths.mjs']);
-  decisions.push([workflow('build-ui-mobile-local.yml').jobs.ota_update, 'ota-update.mjs']);
-  for (const [job, script] of decisions) {
-    const execution = job.steps.find((candidate) => candidate.run?.includes(script));
-    assert.ok(execution, `missing decision script ${script}`);
-    const prefix = job.steps.slice(0, job.steps.indexOf(execution));
-    const control = prefix.findLast((candidate) => candidate.uses?.startsWith('actions/checkout@')
-      && candidate.with?.ref === '${{ job.workflow_sha }}');
-    assert.ok(control, `${script} must execute workflow control, not candidate bytes`);
-    assert.equal(control.with?.repository, '${{ job.workflow_repository }}');
-    assert.equal(control.with?.['persist-credentials'], false);
-    const location = control.with?.path;
-    if (location) assert.ok(execution.run.includes(`${location}/scripts/`), `${script} must run from the control checkout`);
-    else assert.ok(!prefix.some((candidate) => candidate.uses?.startsWith('actions/checkout@')
-      && !candidate.with?.path && prefix.indexOf(candidate) > prefix.indexOf(control)), 'candidate must not replace control');
-  }
 });

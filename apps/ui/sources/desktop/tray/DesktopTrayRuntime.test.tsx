@@ -7,6 +7,10 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { desktopSetupCoordinator } from '@/setup/desktopSetupCoordinator';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { sync } from '@/sync/sync';
+import {
+    hideDesktopPetTemporarily,
+    resetDesktopPetTemporaryVisibilityForTests,
+} from '@/components/pets/desktop/visibility/desktopPetTemporaryVisibility';
 
 const isTauriDesktopState = vi.hoisted(() => ({ value: false }));
 /**
@@ -119,6 +123,7 @@ describe('DesktopTrayRuntime', () => {
         native.nextDestination = [];
         native.listeners.clear();
         invokeTauri.mockClear();
+        resetDesktopPetTemporaryVisibilityForTests();
     });
 
     it('pushes the canonical connection health state into the desktop tray bridge when running in Tauri', async () => {
@@ -137,6 +142,49 @@ describe('DesktopTrayRuntime', () => {
 
         await act(async () => {
             tree.unmount();
+        });
+    });
+
+    it('temporarily hides the local desktop pet and restores it from the tray without changing persistent overrides', async () => {
+        isTauriDesktopState.value = true;
+        storage.getState().applyLocalSettings({
+            petsEnabledOverride: 'inherit',
+            desktopPetOverlayEnabledOverride: 'inherit',
+        });
+        const { DesktopTrayRuntime } = await import('./DesktopTrayRuntime');
+        const screen = await renderScreen(<DesktopTrayRuntime localMode />);
+        await act(async () => { await Promise.resolve(); });
+        expect(lastPush()).toMatchObject({ petVisible: true });
+
+        await act(async () => {
+            hideDesktopPetTemporarily();
+        });
+        expect(lastPush()).toMatchObject({ petVisible: false });
+        expect(storage.getState().localSettings.desktopPetOverlayEnabledOverride).toBe('inherit');
+
+        await act(async () => {
+            emitNative('desktop_toggle_desktop_pet_requested', null);
+        });
+        expect(lastPush()).toMatchObject({ petVisible: true });
+        expect(storage.getState().localSettings.desktopPetOverlayEnabledOverride).toBe('inherit');
+        expect(storage.getState().localSettings.petsEnabledOverride).toBe('inherit');
+
+        await act(async () => {
+            emitNative('desktop_toggle_desktop_pet_requested', null);
+        });
+        expect(lastPush()).toMatchObject({ petVisible: false });
+        expect(storage.getState().localSettings.desktopPetOverlayEnabledOverride).toBe('disabled');
+
+        await act(async () => {
+            emitNative('desktop_toggle_desktop_pet_requested', null);
+        });
+        expect(lastPush()).toMatchObject({ petVisible: true });
+        expect(storage.getState().localSettings.desktopPetOverlayEnabledOverride).toBe('enabled');
+
+        await act(async () => screen.tree.unmount());
+        storage.getState().applyLocalSettings({
+            petsEnabledOverride: 'inherit',
+            desktopPetOverlayEnabledOverride: 'inherit',
         });
     });
 

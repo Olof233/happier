@@ -4,11 +4,14 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import * as childProcess from 'node:child_process';
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws-node';
 
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { withPlatformOverride } from '@/testkit/env/platformScope';
+
+const hostPlatform = process.platform;
 import {
     HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
     HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
@@ -39,7 +42,10 @@ beforeAll(async () => { osBoundary.home = await mkdtemp(join(tmpdir(), 'codex-cl
 afterAll(async () => { await rm(osBoundary.home, { recursive: true, force: true }); });
 
 describe('createCodexAppServerClient', () => {
-    it.each([false, true])('preserves ordinary native launch arguments with auth/config fallback=%s', async authConfigFallback => {
+    afterEach(() => { expect(process.platform).toBe(hostPlatform); });
+
+    async function runNativeLaunchCase(authConfigFallback: boolean): Promise<Readonly<{ argv: unknown; warmMarker: string | null }>> {
+        let result: Readonly<{ argv: unknown; warmMarker: string | null }> | null = null;
         await withTempDir('happier-codex-startup-root-', async root => {
             const sqliteHome = join(root, 'sqlite');
             const codexHome = join(root, 'auth-home');
@@ -73,14 +79,28 @@ describe('createCodexAppServerClient', () => {
             });
             try {
                 const argv = await client.request('test/argv');
-                expect(argv).toEqual(['app-server', '--listen', 'stdio://', '-c', 'model="kept"']);
-                if (authConfigFallback) {
-                    await expect(readFile(join(sqliteHome, '.happier-codex-native-startup.version'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-                } else {
-                    expect(await readFile(join(sqliteHome, '.happier-codex-native-startup.version'), 'utf8')).toBe('0.162.1\n');
-                }
+                const warmMarker = await readFile(join(sqliteHome, '.happier-codex-native-startup.version'), 'utf8').catch(() => null);
+                result = { argv, warmMarker };
             } finally { await client.dispose(); }
         });
+        if (!result) throw new Error('native launch case did not complete');
+        return result;
+    }
+
+    it.each([false, true])('preserves ordinary native launch arguments on the real host platform with auth/config fallback=%s', async authConfigFallback => {
+        const result = await runNativeLaunchCase(authConfigFallback);
+        expect(result.argv).toEqual(['app-server', '--listen', 'stdio://', '-c', 'model="kept"']);
+        if (authConfigFallback || process.platform !== 'linux') {
+            expect(result.warmMarker).toBeNull();
+        } else {
+            expect(result.warmMarker).toBe('0.162.1\n');
+        }
+    });
+
+    it.runIf(process.platform !== 'win32')('records the Linux-only warm marker when the runtime platform is Linux', async () => {
+        const result = await withPlatformOverride('linux', () => runNativeLaunchCase(false));
+        expect(result.argv).toEqual(['app-server', '--listen', 'stdio://', '-c', 'model="kept"']);
+        expect(result.warmMarker).toBe('0.162.1\n');
     });
 
     it('serializes native initialization for shared SQLite state without serializing ongoing clients', async () => {

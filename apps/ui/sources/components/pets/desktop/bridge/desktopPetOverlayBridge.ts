@@ -1,5 +1,5 @@
 import { invokeTauri, isTauriDesktop, listenTauriEvent } from '@/utils/platform/tauri';
-import type { PetCompanionActivityModel } from '@/components/pets/activity';
+import type { PetCompanionActivityModel, PetCompanionTrayItem } from '@/components/pets/activity';
 
 export const DESKTOP_PET_OVERLAY_COMMANDS = {
     readWindowState: 'desktop_pet_overlay_read_window_state',
@@ -11,13 +11,19 @@ export const DESKTOP_PET_OVERLAY_COMMANDS = {
     syncElementMetrics: 'desktop_pet_overlay_sync_element_metrics',
     endDragSession: 'desktop_pet_overlay_end_drag_session',
     resetPosition: 'desktop_pet_overlay_reset_position',
+    setPositionOffset: 'desktop_pet_overlay_set_position_offset',
     showMainWindow: 'desktop_pet_overlay_show_main_window',
+    requestTrayAction: 'desktop_pet_overlay_request_tray_action',
+    requestHide: 'desktop_pet_overlay_request_hide',
+    requestQuit: 'desktop_pet_overlay_request_quit',
 } as const;
 
 export const DESKTOP_PET_OVERLAY_EVENTS = {
     windowStateChanged: 'desktop_pet_overlay_window_state_changed',
     interactionResult: 'desktop_pet_overlay_interaction_result',
     showMainWindowRequested: 'desktop_pet_overlay_show_main_window_requested',
+    trayActionRequested: 'desktop_pet_overlay_tray_action_requested',
+    hideRequested: 'desktop_pet_overlay_hide_requested',
     nativeMouseChanged: 'desktop_pet_overlay_native_mouse_changed',
 } as const;
 
@@ -62,6 +68,18 @@ export type DesktopPetOverlayPolicy = Readonly<{
     anchor: 'bottomRight' | 'bottomLeft' | 'topRight' | 'topLeft';
 }>;
 
+export type DesktopPetOverlaySelectedPetPayload =
+    | Readonly<{ kind: 'builtIn'; petId: string }>
+    | Readonly<{
+        kind: 'detectedCodexHome' | 'happierManagedLocal' | 'localDirectory';
+        sourceKey: string;
+        petId?: string;
+        displayName?: string;
+        mediaType?: string;
+        digest?: string;
+        desktopLocal?: true;
+    }>;
+
 export type DesktopPetOverlaySyncPayload = Readonly<{
     visible: boolean;
     expanded: boolean;
@@ -69,6 +87,8 @@ export type DesktopPetOverlaySyncPayload = Readonly<{
     nativeMouseTrackingEnabled: boolean;
     activity: PetCompanionActivityModel;
     policy: DesktopPetOverlayPolicy;
+    desktopLocalPet?: DesktopPetOverlaySelectedPetPayload | null;
+    desktopPetWidthPx?: number;
 }>;
 
 export type DesktopPetOverlayPosition = Readonly<{
@@ -86,6 +106,8 @@ export type DesktopPetOverlayWindowStatePayload = Readonly<{
     lastPlacementRecoveryCode: string | null;
     activity?: PetCompanionActivityModel | null;
     layout?: DesktopPetOverlayLayoutPayload | null;
+    desktopLocalPet?: DesktopPetOverlaySelectedPetPayload | null;
+    desktopPetWidthPx?: number;
 }>;
 
 export type DesktopPetOverlayDragStart = Readonly<{
@@ -135,12 +157,16 @@ type DesktopPetOverlayMomentumPlan = Readonly<{
 }>;
 
 export type DesktopPetOverlayShowMainWindow = Readonly<{
-    reason: 'mascot-click' | 'tray-action' | 'manage-pets';
+    reason: 'mascot-click' | 'tray-action' | 'manage-pets' | 'open-sources';
     targetSessionId?: string;
     targetThreadId?: string;
 }>;
 
 export type DesktopPetOverlayShowMainWindowRequestedPayload = DesktopPetOverlayShowMainWindow;
+
+export type DesktopPetOverlayTrayActionRequestedPayload = Readonly<{
+    item: unknown;
+}>;
 
 export type DesktopPetOverlayNativeMousePayload = Readonly<{
     inside: boolean;
@@ -246,6 +272,13 @@ export async function resetDesktopPetOverlayPosition(): Promise<void> {
     await invokeTauri<void>(DESKTOP_PET_OVERLAY_COMMANDS.resetPosition);
 }
 
+export async function setDesktopPetOverlayPositionOffset(offset: Readonly<{ x: number; y: number }>): Promise<void> {
+    if (!isTauriDesktop()) return;
+    await invokeTauri<void>(DESKTOP_PET_OVERLAY_COMMANDS.setPositionOffset, {
+        payload: { x: offset.x, y: offset.y },
+    });
+}
+
 export async function emitDesktopPetOverlayInteractionResult(
     payload: DesktopPetOverlayInteractionResultPayload,
 ): Promise<void> {
@@ -256,6 +289,30 @@ export async function showMainWindowFromDesktopPetOverlay(
     payload: DesktopPetOverlayShowMainWindow = { reason: 'mascot-click' },
 ): Promise<void> {
     await invokeTauri<void>(DESKTOP_PET_OVERLAY_COMMANDS.showMainWindow, { payload });
+}
+
+/**
+ * Hands one tray click to the main window, which owns the trusted local identity association and
+ * router. The overlay never performs session.open, external launch or read acknowledgement itself.
+ */
+export async function requestDesktopPetOverlayTrayAction(item: PetCompanionTrayItem): Promise<void> {
+    await invokeTauri<void>(DESKTOP_PET_OVERLAY_COMMANDS.requestTrayAction, { payload: { item } });
+}
+
+/**
+ * Asks the main window to hide the desktop pet for this app session only. A restart or the tray
+ * Show action restores it; persistent settings are not modified.
+ */
+export async function requestDesktopPetOverlayHide(): Promise<void> {
+    await invokeTauri<void>(DESKTOP_PET_OVERLAY_COMMANDS.requestHide);
+}
+
+/**
+ * Asks the native layer to quit this local app after releasing only its own sidecar.
+ * Hidden automation records the intent without exiting.
+ */
+export async function requestDesktopPetOverlayQuit(): Promise<void> {
+    await invokeTauri<void>(DESKTOP_PET_OVERLAY_COMMANDS.requestQuit);
 }
 
 export async function listenDesktopPetOverlayWindowState(
@@ -286,4 +343,19 @@ export async function listenDesktopPetOverlayNativeMouse(
         DESKTOP_PET_OVERLAY_EVENTS.nativeMouseChanged,
         handler,
     );
+}
+
+export async function listenDesktopPetOverlayTrayActionRequested(
+    handler: (payload: DesktopPetOverlayTrayActionRequestedPayload) => void | Promise<void>,
+): Promise<() => void> {
+    return listenTauriEvent<DesktopPetOverlayTrayActionRequestedPayload>(
+        DESKTOP_PET_OVERLAY_EVENTS.trayActionRequested,
+        handler,
+    );
+}
+
+export async function listenDesktopPetOverlayHideRequested(
+    handler: () => void,
+): Promise<() => void> {
+    return listenTauriEvent<void>(DESKTOP_PET_OVERLAY_EVENTS.hideRequested, handler);
 }

@@ -21,6 +21,7 @@ export type DetectedDevicePetSelectorItem = Readonly<{
     source: Extract<SelectedPetPackageSource, { kind: 'detectedCodexHome' | 'localDirectory' }>;
     sourceTestID: string;
     previewTestID: string;
+    selected?: boolean;
     actions: React.ReactNode;
     onPress?: () => void;
 }>;
@@ -106,7 +107,7 @@ export type DevicePetTile = Readonly<
         petId: string;
         title: string;
         subtitle: string;
-        selected: false;
+        selected: boolean;
         source: Extract<SelectedPetPackageSource, { kind: 'detectedCodexHome' | 'localDirectory' }>;
         pet: null;
         actions: React.ReactNode;

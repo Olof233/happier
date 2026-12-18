@@ -37,8 +37,10 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
     trayCount: number;
     trayOpen: boolean;
     onTrayOpenChange: (open: boolean) => void;
-    onTuck: () => void;
+    onOpenSources: () => void;
+    onHide: () => void;
     onManage: () => void;
+    onQuit: () => void;
     openTrigger?: number;
     hideTrigger?: boolean;
     style?: StyleProp<ViewStyle>;
@@ -57,14 +59,28 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
     };
     const items = React.useMemo<readonly ContextMenuItem[]>(() => [
         {
+            id: 'sources',
+            testID: 'desktop-pet-overlay-context-action-sources',
+            title: t('settingsPets.overlayOpenSourcesAction'),
+            icon: <Icon name="chat-circle-dots" size={16} color={theme.colors.text.secondary} />,
+        },
+        {
             id: 'manage',
+            testID: 'desktop-pet-overlay-context-action-manage',
             title: t('settingsPets.overlayManagePetsAction'),
             icon: <Icon name="gear" size={16} color={theme.colors.text.secondary} />,
         },
         {
-            id: 'tuck',
-            title: t('settingsPets.overlayClosePetAction'),
-            icon: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
+            id: 'hide',
+            testID: 'desktop-pet-overlay-context-action-hide',
+            title: t('settingsPets.overlayHidePetAction'),
+            icon: <Icon name="eye" size={16} color={theme.colors.text.secondary} />,
+        },
+        {
+            id: 'quit',
+            testID: 'desktop-pet-overlay-context-action-quit',
+            title: t('settingsPets.overlayQuitAppAction'),
+            icon: <Icon name="sign-out" size={16} color={theme.colors.text.secondary} />,
         },
     ], [theme.colors.text.secondary]);
     const openContextMenu = React.useCallback((event?: DesktopPetOverlayContextMenuEvent) => {
@@ -77,11 +93,17 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
     }, [props.openTrigger]);
     const handleSelect = React.useCallback((itemId: string) => {
         setOpen(false);
+        if (itemId === 'sources') {
+            props.onOpenSources();
+        }
         if (itemId === 'manage') {
             props.onManage();
         }
-        if (itemId === 'tuck') {
-            props.onTuck();
+        if (itemId === 'hide') {
+            props.onHide();
+        }
+        if (itemId === 'quit') {
+            props.onQuit();
         }
     }, [props]);
 
@@ -102,7 +124,7 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
                 data-pet-tray-open={props.trayOpen ? 'true' : 'false'}
                 data-pet-tray-count={String(props.trayCount)}
                 accessibilityRole="button"
-                accessibilityLabel={hasTrayItems ? t('settingsPets.overlayTrayTitle') : t('settingsPets.overlayClosePetAction')}
+                accessibilityLabel={hasTrayItems ? t('settingsPets.overlayTrayTitle') : t('settingsPets.overlayHidePetAction')}
                 hitSlop={CONTEXT_BUTTON_HIT_SLOP_PX}
                 onLongPress={() => openContextMenu()}
                 onPress={(event) => {

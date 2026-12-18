@@ -15,6 +15,8 @@ export type DesktopPetOverlayPolicyInput = Readonly<{
     companionFeatureState?: DesktopPetOverlayFeatureState;
     accountSettings?: Readonly<Record<string, unknown>>;
     localSettings?: Readonly<Record<string, unknown>>;
+    /** Fully-local desktop mode starts enabled at the normal window level unless explicitly disabled. */
+    desktopLocal?: boolean;
 }>;
 
 export type DesktopPetOverlayPolicy = Readonly<{
@@ -61,13 +63,20 @@ export function resolveDesktopPetOverlayPolicy(
 ): DesktopPetOverlayPolicy {
     const accountSettings = readRecord(input.accountSettings);
     const localSettings = readRecord(input.localSettings);
+    const desktopLocal = input.desktopLocal === true;
     const accountPetsEnabled = readBoolean(accountSettings.petsEnabled, false);
-    const petsEnabled = readOverride(localSettings.petsEnabledOverride, accountPetsEnabled);
-    const accountOverlayEnabled = readBoolean(accountSettings.petsDesktopOverlayDefaultEnabled, false);
-    const overlayEnabled = readOverride(
-        localSettings.desktopPetOverlayEnabledOverride,
-        accountOverlayEnabled,
-    );
+    const petsEnabled = desktopLocal
+        ? localSettings.petsEnabledOverride !== 'disabled'
+        : readOverride(localSettings.petsEnabledOverride, accountPetsEnabled);
+    const accountOverlayEnabled = desktopLocal
+        ? readBoolean(accountSettings.petsDesktopOverlayDefaultEnabled, true)
+        : readBoolean(accountSettings.petsDesktopOverlayDefaultEnabled, false);
+    const overlayEnabled = desktopLocal
+        ? localSettings.desktopPetOverlayEnabledOverride !== 'disabled'
+        : readOverride(
+            localSettings.desktopPetOverlayEnabledOverride,
+            accountOverlayEnabled,
+        );
     const accountVisibilityMode = readEnum(
         accountSettings.petsDesktopOverlayDefaultVisibilityMode,
         VISIBILITY_MODES,
@@ -85,7 +94,7 @@ export function resolveDesktopPetOverlayPolicy(
     return {
         enabled: petsEnabled && overlayEnabled,
         visibilityMode,
-        alwaysOnTop: true,
+        alwaysOnTop: !desktopLocal,
         inputLocked: readBoolean(localSettings.desktopPetOverlayLocked, false),
         anchor: readEnum(localSettings.desktopPetOverlayAnchor, ANCHORS, 'bottomRight'),
     };

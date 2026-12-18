@@ -5,8 +5,12 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
+import { isTauriDesktop } from '@/utils/platform/tauri';
 
-export function PetsRelatedSettingsSection(): React.ReactElement {
+export function PetsRelatedSettingsSection(): React.ReactElement | null {
+    if (!isTauriDesktop()) {
+        return null;
+    }
     return (
         <ItemGroup title={t('settingsPets.relatedSettingsTitle')}>
             <Item
@@ -14,14 +18,14 @@ export function PetsRelatedSettingsSection(): React.ReactElement {
                 title={t('settingsPets.relatedSourcesTitle')}
                 subtitle={t('settingsPets.relatedSourcesSubtitle')}
                 icon={<Icon name="bell" size={24} color="#689DC2" />}
-                onPress={() => router.push('/settings/external-sources' as never)}
+                onPress={() => router.push('/settings/external-sources?section=sources' as never)}
             />
             <Item
                 testID="settings-pets-related-reminders"
-                title={t('settings.notifications')}
-                subtitle={t('settings.notificationsSubtitle')}
+                title={t('settingsPets.relatedRemindersTitle')}
+                subtitle={t('settingsPets.relatedRemindersSubtitle')}
                 icon={<Icon name="bell" size={24} color="#D28B66" />}
-                onPress={() => router.push('/settings/notifications' as never)}
+                onPress={() => router.push('/settings/external-sources?section=notifications' as never)}
             />
             <Item
                 testID="settings-pets-related-backups"
@@ -35,7 +39,14 @@ export function PetsRelatedSettingsSection(): React.ReactElement {
                 title={t('diagnosis.title')}
                 subtitle={t('settingsPets.relatedDiagnosticsSubtitle')}
                 icon={<Icon name="shield" size={24} color="#68A879" />}
-                onPress={() => router.push('/settings/diagnosis' as never)}
+                onPress={() => router.push('/settings/external-sources?section=diagnostics' as never)}
+            />
+            <Item
+                testID="settings-pets-related-legacy-migration"
+                title={t('settingsPets.relatedLegacyMigrationTitle')}
+                subtitle={t('settingsPets.relatedLegacyMigrationSubtitle')}
+                icon={<Icon name="arrow-clockwise" size={24} color="#689DC2" />}
+                onPress={() => router.push('/settings/external-sources?section=legacy-migration' as never)}
             />
         </ItemGroup>
     );

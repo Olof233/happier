@@ -1,3 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { AGENT_IDS } from '../types.js';
@@ -14,6 +19,24 @@ import { getProviderCliManualInstallSummaryLines } from './providerCliInstallGui
 const cursorAgentId = 'cursor' as AgentId;
 
 describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
+  it.skipIf(process.platform === 'win32')('propagates a failed vendor download through the Bash pipeline', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-vendor-bash-'));
+    try {
+      const startupFile = join(root, 'bash-env');
+      // Replace the external download while letting both real Bash processes run.
+      writeFileSync(startupFile, 'curl() { return 22; }\n');
+      const recipe = getProviderCliRuntimeSpec('droid').manualInstallRecipes?.linux?.[0];
+      if (!recipe) throw new Error('Droid must declare a Bash install recipe');
+      const result = spawnSync(recipe.cmd, recipe.args, {
+        env: { ...process.env, BASH_ENV: startupFile },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(22);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('marks backend CLIs as system-first by default', () => {
     expect(getProviderCliRuntimeSpec('codex').sourcePreferenceDefault).toBe('system-first');
     expect(getProviderCliRuntimeSpec('gemini').sourcePreferenceDefault).toBe('system-first');
@@ -124,6 +147,30 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
     expect(JSON.stringify(getProviderCliRuntimeSpec('droid').manualInstallRecipes)).toContain('app.factory.ai/cli');
   });
 
+  it('declares goose as a system-first CLI installed and updated by its official release tooling', () => {
+    const goose = getProviderCliRuntimeSpec('goose');
+    expect(goose).toMatchObject({
+      id: 'goose',
+      binaryName: 'goose',
+      sourcePreferenceDefault: 'system-first',
+      managedInstall: null,
+      manualInstallKind: 'vendor_recipe',
+      githubReleaseRepo: 'aaif-goose/goose',
+      nativeUpdate: { args: ['update'], installPaths: ['.local/bin/goose', '.local/bin/goose.exe'] },
+    });
+    // The official scripts run the interactive `goose configure` unless CONFIGURE=false.
+    for (const platform of ['darwin', 'linux', 'win32'] as const) {
+      const recipe = JSON.stringify(goose.manualInstallRecipes?.[platform]);
+      expect(recipe).toContain('aaif-goose/goose');
+      expect(recipe).toMatch(/CONFIGURE=.?false/);
+    }
+    // Without pipefail a failed download leaves `bash` reading nothing and exiting 0: a silent non-install.
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(goose.manualInstallRecipes?.[platform]?.[0]?.args.at(-1)).toMatch(/^set -o pipefail; curl /);
+    }
+    expect(goose.knownCommandCandidates).toContainEqual({ kind: 'homeBinDir', relativeDir: '.local/bin' });
+  });
+
   it('declares CodeBuddy Code as a system-first CLI Happier can install from its npm package', () => {
     expect(getProviderCliRuntimeSpec('codebuddy')).toMatchObject({
       id: 'codebuddy',
@@ -177,9 +224,18 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
     expect(getProviderCliRuntimeSpec('opencode').knownCommandCandidates).toEqual([
       { kind: 'homeBinDir', relativeDir: '.opencode/bin' },
       { kind: 'homeBinDir', relativeDir: '.local/bin' },
+      { kind: 'absolutePath', path: '/opt/homebrew/bin/opencode' },
+      { kind: 'absolutePath', path: '/usr/local/bin/opencode' },
+      { kind: 'absolutePath', path: '/home/linuxbrew/.linuxbrew/bin/opencode' },
       { kind: 'homePath', relativePath: 'AppData/Roaming/npm/opencode.cmd' },
     ]);
-    expect(getProviderCliRuntimeSpec('codex').knownCommandCandidates).toBeNull();
+    expect(getProviderCliRuntimeSpec('codex').knownCommandCandidates).toEqual([
+      { kind: 'homeBinDir', relativeDir: '.local/bin' },
+      { kind: 'absolutePath', path: '/opt/homebrew/bin/codex' },
+      { kind: 'absolutePath', path: '/usr/local/bin/codex' },
+      { kind: 'absolutePath', path: '/home/linuxbrew/.linuxbrew/bin/codex' },
+      { kind: 'homePath', relativePath: 'AppData/Roaming/npm/codex.cmd' },
+    ]);
     expect(getProviderCliRuntimeSpec('grok').knownCommandCandidates).toEqual([
       { kind: 'homeBinDir', relativeDir: '.grok/bin' },
       { kind: 'homePath', relativePath: '.grok/bin/grok.exe' },

@@ -1,4 +1,7 @@
-export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
+export function isPublicRouteForUnauthenticated(
+    segments: string[],
+    options?: Readonly<{ desktopLocalMode?: boolean }>,
+): boolean {
     // expo-router includes route groups like "(app)" in segments.
     const normalized = segments.filter((s) => !(s.startsWith('(') && s.endsWith(')')));
 
@@ -17,6 +20,16 @@ export function isPublicRouteForUnauthenticated(segments: string[]): boolean {
 
     // Local pet and external-source settings must work without an account.
     if (first === 'settings' && (normalized[1] === 'pets' || normalized[1] === 'external-sources')) return true;
+
+    // Desktop local mode exposes its local settings surface without an account. Web and mobile
+    // keep the existing unauthenticated settings boundary.
+    if (options?.desktopLocalMode && first === 'settings' && (normalized.length === 1 || [
+        'pets',
+        'external-sources',
+        'notifications',
+        'appearance',
+        'language',
+    ].includes(normalized[1] ?? ''))) return true;
 
     // Terminal connect links must be reachable before authentication so users can sign in and continue.
     if (first === 'terminal') return true;

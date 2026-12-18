@@ -2,6 +2,21 @@
 
 This file is the canonical cross-tool constitution for this repository.
 
+## Repository ownership and push policy
+
+This checkout is a personal fork of Happier (`Olof233/happier`). All commits, branches, tags, and pushes belong in that personal fork only. Never push to the original upstream repository (`happier-dev/happier`), and do not open or update pull requests, issues, or other records there. Verify the push destination is the personal fork before every push.
+
+## Execution rules entry (`agent.md`)
+
+[`agent.md`](agent.md) is the canonical repository execution-rules file, copied in full from the workspace's original `agent.md`. In this checkout, every literal `happier/` path in `agent.md` means this checkout root (the repository containing this `AGENTS.md`); no command, build, test, or runtime path targets a parent directory. This file remains the canonical cross-tool constitution and the rules below restate the original constraints for this repository:
+
+- No unnecessary approval gates: complete already-authorized work continuously; ask only for decision-critical missing facts. User instructions take precedence over workflow conventions without violating higher-level system or platform limits.
+- Never commit, push, upload, or include real tokens, API keys, passwords, private keys, cookies, sessions, auth headers, credential files, login accounts, private emails, account IDs, or account lists in Git history, issues, PRs, Actions logs/artifacts, release notes, or release attachments. Use placeholders or synthetic fixtures; `.gitignore` does not purge committed content.
+- Do not create, modify, publish, or delete any GitHub Release (including drafts, prereleases, attachments, notes, or tags/workflows to bypass this) without explicit user authorization for this artifact/version. Fixes, builds, tests, commits, and pushes do not imply release authorization.
+- Releases contain only the macOS client ZIP, Windows installer EXE, and GitHub's automatically generated source archive. Do not attach manifests, JSON, checksums, reports, logs, screenshots, or config files. After verifying upload completeness, remove local release archives/EXE copies/downloads/staging while retaining the running client, source, original pet assets, user configuration, business data, and source-access files.
+- Do not push branches or tags without explicit authorization for this push and its scope. Local commits, builds, and release preparation do not authorize a push. Push only to the personal fork `Olof233/happier`; never to `happier-dev/happier` or its PRs/issues.
+- Automated tests and acceptance scripts keep pet, settings, and helper native windows hidden: never show, focus, topmost, create tray/Dock entries, or raise native dialogs/system notifications; use isolated `SOURCEPET_DATA_ROOT` and the unified hidden launcher, with test doubles for dialogs and notifications. Only explicit user authorization for a visible manual acceptance run may show a standalone instance.
+
 ## What Happier is
 
 Happier is a cross-device client and companion for coding agents. Think of it as what you would get if Claude Desktop, Codex App, Cursor Glass and Conductor were merged into one open-source app.

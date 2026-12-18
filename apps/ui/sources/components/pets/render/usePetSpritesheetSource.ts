@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ImageProps } from 'expo-image';
 import {
     DaemonPetReadPreviewAssetResponseV1Schema,
+    PET_ATLAS_V1,
     PET_DAEMON_RPC_METHODS,
     type DaemonPetReadPreviewAssetRequestV1,
     type PetAssetMediaTypeV1,
@@ -12,14 +13,27 @@ import type { SelectedPetPackageSource } from '@/components/pets/source/resolveS
 import { encodeBase64 } from '@/encryption/base64';
 import { serverFetch } from '@/sync/http/client';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { callDesktopLocalSourcePetRpc, isDesktopLocalSourcePetTarget } from '@/utils/platform/desktopLocalSourcePet';
 
-const daemonPreviewAssetCache = new Map<string, ImageProps['source']>();
+type CachedPetSpritesheetAsset = Readonly<{
+    source: ImageProps['source'];
+    atlasHeight: number;
+}>;
+
+const daemonPreviewAssetCache = new Map<string, CachedPetSpritesheetAsset>();
+
+function normalizeAtlasHeight(value: unknown): number {
+    return typeof value === 'number' && Number.isInteger(value) && value >= PET_ATLAS_V1.height && value <= 10_000
+        ? value
+        : PET_ATLAS_V1.height;
+}
 
 type PetSpritesheetSourceStatus = 'loading' | 'ready' | 'error';
 
 export type PetSpritesheetSourceResult = Readonly<{
     source: ImageProps['source'] | null;
     status: PetSpritesheetSourceStatus;
+    atlasHeight: number;
 }>;
 
 function isAllowedPetAssetMediaType(value: string | null | undefined): value is PetAssetMediaTypeV1 {
@@ -51,29 +65,36 @@ async function readAccountPetSpritesheetSource(accountPetId: string): Promise<Im
     return toDataUri(mediaType, encodeBase64(bytes, 'base64'));
 }
 
-async function readDaemonPetPreviewSource(source: Extract<SelectedPetPackageSource, { kind: 'detectedCodexHome' | 'happierManagedLocal' | 'localDirectory' }>): Promise<ImageProps['source'] | null> {
+async function readDaemonPetPreviewSource(source: Extract<SelectedPetPackageSource, { kind: 'detectedCodexHome' | 'happierManagedLocal' | 'localDirectory' }>): Promise<CachedPetSpritesheetAsset | null> {
+    const desktopLocal = isDesktopLocalSourcePetTarget();
     const target = source.daemonTarget;
-    if (!target?.machineId || !target.serverId) return null;
+    if (!desktopLocal && (!target?.machineId || !target.serverId)) return null;
+    const cacheScope = desktopLocal ? 'local' : `remote:${target!.machineId}:${target!.serverId}`;
 
-    const cachedKey = source.digest ? `${source.sourceKey}:${source.digest}` : null;
+    const cachedKey = source.digest ? `${cacheScope}:${source.sourceKey}:${source.digest}` : null;
     if (cachedKey) {
         const cached = daemonPreviewAssetCache.get(cachedKey);
         if (cached) return cached;
     }
 
     const payload: DaemonPetReadPreviewAssetRequestV1 = { sourceKey: source.sourceKey };
-    const raw = await machineRpcWithServerScope<unknown, DaemonPetReadPreviewAssetRequestV1>({
-        machineId: target.machineId,
-        serverId: target.serverId,
-        method: PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET,
-        payload,
-    });
+    const raw = desktopLocal
+        ? await callDesktopLocalSourcePetRpc<unknown>(PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET, payload)
+        : await machineRpcWithServerScope<unknown, DaemonPetReadPreviewAssetRequestV1>({
+            machineId: target!.machineId,
+            serverId: target!.serverId,
+            method: PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET,
+            payload,
+        });
     const parsed = DaemonPetReadPreviewAssetResponseV1Schema.parse(raw);
     if ('ok' in parsed) return null;
     if (!isAllowedPetAssetMediaType(parsed.mediaType)) return null;
 
-    const result = toDataUri(parsed.mediaType, parsed.dataBase64);
-    daemonPreviewAssetCache.set(`${parsed.sourceKey}:${parsed.digest}`, result);
+    const result: CachedPetSpritesheetAsset = {
+        source: toDataUri(parsed.mediaType, parsed.dataBase64),
+        atlasHeight: normalizeAtlasHeight((parsed as { atlasHeight?: unknown }).atlasHeight),
+    };
+    daemonPreviewAssetCache.set(`${cacheScope}:${parsed.sourceKey}:${parsed.digest}`, result);
     return result;
 }
 
@@ -94,6 +115,7 @@ export function usePetSpritesheetSourceResult(
     const [result, setResult] = React.useState<PetSpritesheetSourceResult>(() => ({
         source: source && !fallbackWhileLoading ? null : fallbackSource,
         status: source ? 'loading' : 'ready',
+        atlasHeight: PET_ATLAS_V1.height,
     }));
 
     React.useEffect(() => {
@@ -101,6 +123,7 @@ export function usePetSpritesheetSourceResult(
         setResult({
             source: source && !fallbackWhileLoading ? null : fallbackSource,
             status: source ? 'loading' : 'ready',
+            atlasHeight: PET_ATLAS_V1.height,
         });
 
         const apply = async () => {
@@ -108,7 +131,7 @@ export function usePetSpritesheetSourceResult(
             try {
                 if (source.kind === 'builtIn') {
                     const builtIn = resolveBuiltInPetPackage(source.petId).spritesheetSource;
-                    if (!cancelled) setResult({ source: builtIn, status: 'ready' });
+                    if (!cancelled) setResult({ source: builtIn, status: 'ready', atlasHeight: PET_ATLAS_V1.height });
                     return;
                 }
                 if (source.kind === 'accountPet') {
@@ -117,6 +140,7 @@ export function usePetSpritesheetSourceResult(
                         setResult({
                             source: accountSource ?? (fallbackOnError ? fallbackSource : null),
                             status: accountSource ? 'ready' : 'error',
+                            atlasHeight: PET_ATLAS_V1.height,
                         });
                     }
                     return;
@@ -125,8 +149,9 @@ export function usePetSpritesheetSourceResult(
                 const localSource = await readDaemonPetPreviewSource(source);
                 if (!cancelled) {
                     setResult({
-                        source: localSource ?? (fallbackOnError ? fallbackSource : null),
+                        source: localSource?.source ?? (fallbackOnError ? fallbackSource : null),
                         status: localSource ? 'ready' : 'error',
+                        atlasHeight: localSource?.atlasHeight ?? PET_ATLAS_V1.height,
                     });
                 }
             } catch {
@@ -134,6 +159,7 @@ export function usePetSpritesheetSourceResult(
                     setResult({
                         source: fallbackOnError ? fallbackSource : null,
                         status: 'error',
+                        atlasHeight: PET_ATLAS_V1.height,
                     });
                 }
             }

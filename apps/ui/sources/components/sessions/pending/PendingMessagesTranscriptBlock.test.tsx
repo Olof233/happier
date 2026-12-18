@@ -1,5 +1,5 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred, createSessionFixture, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -16,6 +16,24 @@ import { resolvePendingQueueHeadMaxHeightPx } from './pendingQueueContentClippin
 const LINE_PX = 24;
 /** The head stays fully visible; the collapsed backlog scrolls in the compact strip beneath it. */
 const QUEUE_CAP_PX = resolvePendingQueueHeadMaxHeightPx(LINE_PX) + 80;
+const originalNavigatorPlatform = (globalThis as any).navigator?.platform;
+
+async function withNavigatorPlatform<T>(platform: string, run: () => Promise<T>): Promise<T> {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const previous = (globalThis as any).navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+        value: { ...(previous ?? {}), platform },
+        configurable: true,
+        writable: true,
+    });
+    try {
+        return await run();
+    } finally {
+        if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor);
+        else if (previous === undefined) delete (globalThis as any).navigator;
+        else Object.defineProperty(globalThis, 'navigator', { value: previous, configurable: true, writable: true });
+    }
+}
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -263,6 +281,10 @@ vi.mock('@/components/ui/layout/layout', () => ({
 }));
 
 describe('PendingMessagesTranscriptBlock', () => {
+    afterEach(() => {
+        expect((globalThis as any).navigator?.platform).toBe(originalNavigatorPlatform);
+    });
+
     beforeEach(async () => {
         vi.resetModules();
         sendPendingMessageNow.mockReset();
@@ -426,7 +448,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sendPendingMessageNow).not.toHaveBeenCalled();
     });
 
-    it('warns before a modified Send Now, remembers acknowledgement, and still confirms ordinary clicks', async () => {
+    it('warns before a modified Send Now, remembers acknowledgement, and still confirms ordinary clicks', async () => withNavigatorPlatform('Win32', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
@@ -468,7 +490,40 @@ describe('PendingMessagesTranscriptBlock', () => {
             { confirmText: t('session.pendingMessages.actions.sendNow') },
         );
         expect(sendPendingMessageNow).toHaveBeenCalledTimes(2);
-    });
+    }));
+
+    it('uses Cmd/Meta as the primary modifier on macOS for modified Send Now and removal', async () => withNavigatorPlatform('MacIntel', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+            discardedMessages: [],
+        }));
+        await hoverPendingMessageRow(screen, 'p1');
+        modalConfirm.mockResolvedValueOnce(false);
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('pendingMessages.sendNow:p1'), 'onPress', { nativeEvent: { metaKey: true, detail: 1 } });
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(modalConfirm).toHaveBeenCalledWith(
+            'Warning',
+            'Holding CMD while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.',
+            expect.objectContaining({ cancelText: 'Cancel', confirmText: 'Acknowledge', destructive: true }),
+        );
+        expect(sendPendingMessageNow).not.toHaveBeenCalled();
+
+        modalConfirm.mockResolvedValueOnce(false);
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('pendingMessages.remove:p1'), 'onPress', { nativeEvent: { metaKey: true, detail: 1 } }, 'pendingMessages.remove:p1');
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(modalConfirm).toHaveBeenCalledTimes(2);
+        expect(deletePendingMessage).not.toHaveBeenCalled();
+    }));
 
     it('keeps keyboard Send Now confirmation-required even when Ctrl is held', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
@@ -516,7 +571,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['icon', 'menu'] as const)('accepts modified Send Now from a discarded-message %s', async (surface) => {
+    it.each(['icon', 'menu'] as const)('accepts modified Send Now from a discarded-message %s', async (surface) => withNavigatorPlatform('Win32', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValueOnce(true);
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
@@ -550,7 +605,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(modalConfirm).toHaveBeenCalledTimes(1);
         expect(modalConfirm).toHaveBeenCalledWith('Warning', expect.any(String), expect.anything());
         expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
-    });
+    }));
 
     it('explains that background work continues when sending to the foreground agent now', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
@@ -1440,7 +1495,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(discardPendingMessage).not.toHaveBeenCalled();
     });
 
-    it('warns on the first modified queued-message removal, then skips later removal confirmations on this device', async () => {
+    it('warns on the first modified queued-message removal, then skips later removal confirmations on this device', async () => withNavigatorPlatform('Win32', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValue(true);
         deletePendingMessage.mockResolvedValue(undefined);
@@ -1476,7 +1531,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(modalConfirm).toHaveBeenCalledTimes(1);
         expect(deletePendingMessage).toHaveBeenCalledTimes(2);
-    });
+    }));
 
     it('does not remove a queued message when the first-use bypass warning is aborted', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
@@ -1501,7 +1556,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(deletePendingMessage).not.toHaveBeenCalled();
     });
 
-    it('warns on the first modified discarded-message removal before removing it', async () => {
+    it('warns on the first modified discarded-message removal before removing it', async () => withNavigatorPlatform('Win32', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValueOnce(true);
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
@@ -1526,7 +1581,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             expect.objectContaining({ cancelText: 'Cancel', confirmText: 'Acknowledge' }),
         );
         expect(deleteDiscardedPendingMessage).toHaveBeenCalledWith('s1', 'd1');
-    });
+    }));
 
     it.each([
         { primaryModifier: true },

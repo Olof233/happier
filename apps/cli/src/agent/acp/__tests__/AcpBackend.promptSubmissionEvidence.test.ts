@@ -115,6 +115,44 @@ describe('AcpBackend prompt submission evidence', () => {
     await backend.dispose();
   });
 
+  it('never leaks an unhandled rejection when sendPromptWithAcceptance fails before or during transport and allows the next turn', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const backend = createBackend();
+    try {
+      await expect(backend.sendPromptWithAcceptance('test-session', 'not ready')).rejects.toMatchObject({
+        name: 'AcpPromptSubmissionPhaseError',
+        phase: 'rejected_before_effect',
+        message: 'Session not started',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+
+      let attempt = 0;
+      installPromptPeer(backend, async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('synthetic transport closed before acknowledgement');
+        return { stopReason: 'end_turn' };
+      });
+      await expect(backend.sendPromptWithAcceptance('test-session', 'early transport failure'))
+        .rejects.toThrow('synthetic transport closed before acknowledgement');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      await expect(backend.sendPromptWithAcceptance('test-session', 'next turn')).resolves.toEqual({
+        accepted: true,
+        runId: null,
+        basis: 'provider_ack',
+      });
+      await backend.waitForResponseComplete();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await backend.dispose();
+    }
+  });
+
   it('returns exact final-response evidence when the prompt response wins the liveness race', async () => {
     const backend = createBackend();
     installPromptPeer(backend, async () => ({ stopReason: 'end_turn' }));
@@ -152,6 +190,78 @@ describe('AcpBackend prompt submission evidence', () => {
       await expect(backend.sendPromptWithEvidence('test-session', 'hello')).resolves.toEqual({
         kind: 'accepted_without_exact_final_response',
       });
+    } finally {
+      resolvePrompt({ stopReason: 'end_turn' });
+      await backend.dispose();
+    }
+  });
+
+  it('does not treat a prompt transport write as reliable acceptance and waits for provider ACK', async () => {
+    const backend = createBackend();
+    let resolvePrompt!: (response: PromptResponse) => void;
+    const promptResponse = new Promise<PromptResponse>((resolve) => {
+      resolvePrompt = resolve;
+    });
+    const internals = backend as unknown as {
+      observeAcpTransportMessageWritten(message: unknown): void;
+    };
+    installPromptPeer(backend, () => {
+      internals.observeAcpTransportMessageWritten({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'session/prompt',
+        params: { sessionId: 'test-session', prompt: [] },
+      });
+      return promptResponse;
+    });
+
+    try {
+      const acceptance = backend.sendPromptWithAcceptance('test-session', 'hello');
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(await readPromiseState(acceptance)).toBe('pending');
+      resolvePrompt({ stopReason: 'end_turn' });
+      await expect(acceptance).resolves.toEqual({
+        accepted: true,
+        runId: null,
+        basis: 'provider_ack',
+      });
+      await backend.waitForResponseComplete();
+    } finally {
+      resolvePrompt({ stopReason: 'end_turn' });
+      await backend.dispose();
+    }
+  });
+
+  it('accepts after the first provider session update following a transport-only write', async () => {
+    const backend = createBackend();
+    let resolvePrompt!: (response: PromptResponse) => void;
+    const promptResponse = new Promise<PromptResponse>((resolve) => {
+      resolvePrompt = resolve;
+    });
+    const internals = installPromptPeer(backend, () => {
+      (backend as unknown as { observeAcpTransportMessageWritten(message: unknown): void }).observeAcpTransportMessageWritten({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'session/prompt',
+        params: { sessionId: 'test-session', prompt: [] },
+      });
+      return promptResponse;
+    });
+    try {
+      const acceptance = backend.sendPromptWithAcceptance('test-session', 'hello');
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(await readPromiseState(acceptance)).toBe('pending');
+      await internals.handleSessionUpdate({
+        sessionId: 'test-session',
+        update: { sessionUpdate: 'provider_extension_progress', progress: 1 },
+      });
+      await expect(acceptance).resolves.toEqual({
+        accepted: true,
+        runId: null,
+        basis: 'provider_progress',
+      });
+      resolvePrompt({ stopReason: 'end_turn' });
+      await backend.waitForResponseComplete();
     } finally {
       resolvePrompt({ stopReason: 'end_turn' });
       await backend.dispose();

@@ -81,7 +81,8 @@ export function localPetMetadataToRow(source: LocalPetSourceMetadata): LocalDevi
             sourceKey: source.sourceKey,
             mediaType: source.mediaType,
             digest: source.digest,
-            daemonTarget: source.daemonTarget,
+            ...(source.daemonTarget ? { daemonTarget: source.daemonTarget } : {}),
+            ...(source.desktopLocal === true ? { desktopLocal: true as const } : {}),
         },
     };
 }
@@ -90,7 +91,9 @@ export function localPetSourceMatchesDaemonTarget(
     source: LocalPetSourceMetadata,
     daemonTarget: Readonly<{ machineId: string; serverId: string }> | null,
 ): boolean {
+    if (source.desktopLocal === true) return false;
     if (!daemonTarget) return true;
+    if (!source.daemonTarget) return false;
     return source.daemonTarget.machineId === daemonTarget.machineId
         && source.daemonTarget.serverId === daemonTarget.serverId;
 }

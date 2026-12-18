@@ -10,6 +10,8 @@ import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
 import { applyExpoWebModalEnv } from './expoWebModalEnv.mjs';
 import { applyExpoNodeHeapEnv } from '../../expo/expoNodeHeapEnv.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
+import { normalizePipelineEnvAliases } from '../env/normalize-pipeline-env.mjs';
+import { requireProductionAppKeys } from '../env/require-production-app-keys.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
 import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
 import {
@@ -267,6 +269,8 @@ async function main() {
       message: { type: 'string', default: '' },
       'runtime-version': { type: 'string', default: '' },
       phase: { type: 'string', default: 'all' },
+      release: { type: 'boolean', default: false },
+      'app-key-source': { type: 'string' },
       'input-dir': { type: 'string', default: 'dist' },
       'source-sha': { type: 'string', default: '' },
       'expected-source-sha': { type: 'string', default: '' },
@@ -346,7 +350,7 @@ async function main() {
 
   const easCommandEnv = withEasGitCaseSensitiveEnv(
     applyExpoNodeHeapEnv(applyExpoWebModalEnv({
-      ...process.env,
+      ...normalizePipelineEnvAliases(process.env),
       APP_ENV: process.env.APP_ENV ?? appEnvironment,
       NODE_ENV: process.env.NODE_ENV ?? nodeEnvironment,
       EXPO_UPDATES_CHANNEL: process.env.EXPO_UPDATES_CHANNEL ?? updateLane,
@@ -355,6 +359,16 @@ async function main() {
       envKey: 'HAPPIER_PIPELINE_EXPO_MAX_OLD_SPACE_SIZE_MB',
     }),
   );
+  // The update carries its own manifest and bundle, so it needs the same public keys as a store build.
+  if (phase !== 'publish' && !dryRun) {
+    try {
+      requireProductionAppKeys({
+        environment: normalizedEnvironment, env: easCommandEnv, release: values.release, source: values['app-key-source'],
+      });
+    } catch (error) {
+      fail(/** @type {Error} */ (error).message);
+    }
+  }
   let runtimeVersion =
     explicitRuntimeVersion ||
     resolveMobileRuntimeVersion(normalizedEnvironment, phase !== 'publish' && usesMobileFingerprintRuntime(normalizedEnvironment) && platform !== 'all'
@@ -388,7 +402,7 @@ async function main() {
     if (process.env.HAPPIER_RELEASE_SOURCE_CI_RESULT !== 'success') {
       run(opts, 'yarn', ['typecheck'], { cwd: uiDir, env: candidateEnv });
     }
-    run(opts, 'yarn', ['expo', 'export', '--platform', platform, '--output-dir', inputDir], { cwd: uiDir, env: candidateEnv });
+    run(opts, 'yarn', ['expo', 'export', '--platform', platform, '--output-dir', inputDir, '--source-maps'], { cwd: uiDir, env: candidateEnv });
     if (!dryRun && phase === 'prepare') {
       writePreparedUpdateMetadata({ inputDir, sourceSha: preparedSourceSha, environment: normalizedEnvironment, platform, runtimeVersion, updateLane, easCliVersion });
     }
@@ -460,21 +474,16 @@ async function main() {
     }
   }
 
-  const upload = maybeUploadSentryExpoSourceMaps({
+  const upload = await maybeUploadSentryExpoSourceMaps({
     dryRun,
     uiDir,
     distDir: inputDir,
     env: process.env,
-    run: (cmd, args, extra) => {
-      run(opts, cmd, args, extra);
-    },
   });
   if (upload.status === 'uploaded') {
     console.log('[pipeline] uploaded Sentry source maps for OTA update');
-  } else if (upload.reason) {
+  } else if (upload.status === 'skipped') {
     console.log(`[pipeline] skipped Sentry source maps upload (${upload.reason})`);
-  } else {
-    console.log('[pipeline] skipped Sentry source maps upload');
   }
 }
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { generateHookConfig } from './hookConfig';
 import {
   hookHandlerKey,
+  isLegacySourcePetHookHandler,
   mergeHookConfig,
   migrateSourcePetHookConfig,
   removeGeneratedHookConfig,
@@ -89,5 +90,38 @@ describe('hookConfigMigration', () => {
     expect(JSON.stringify(migration.config)).toContain('/usr/local/bin/keep-me');
     expect(JSON.stringify(migration.config)).toContain('/Applications/Happier.app');
     expect(rollbackMigratedHookConfig(migration, generated())).toEqual(existing);
+  });
+
+  it('identifies generated SourcePet bridge handlers for opt-in legacy migration without touching user hooks', () => {
+    const legacyExec = {
+      type: 'command' as const,
+      command: '/Old/Happier.app/Contents/MacOS/Happier',
+      args: ['--bridge', 'hook', '--source', 'codex', '--source-kind', 'codex', '--root', '/Old/root'],
+      timeout: 3,
+    };
+    const legacyShell = {
+      type: 'command' as const,
+      command: "'/Old/Happier.app/Contents/MacOS/Happier' '--bridge' 'hook' '--source' 'codex' '--source-kind' 'codex' '--root' '/Old/root'",
+      timeout: 3,
+    };
+    const userHook = { type: 'command' as const, command: '/usr/local/bin/my-hook', args: ['--check'], timeout: 5 };
+    expect(isLegacySourcePetHookHandler(legacyExec)).toBe(true);
+    expect(isLegacySourcePetHookHandler(legacyShell)).toBe(true);
+    expect(isLegacySourcePetHookHandler(userHook)).toBe(false);
+    const mixed = {
+      hooks: {
+        UserPromptSubmit: [{ hooks: [userHook, legacyExec] }],
+        Stop: [{ hooks: [legacyShell, userHook] }],
+      },
+      userSetting: true,
+    };
+    const migrated = migrateSourcePetHookConfig({
+      existing: mixed,
+      generated: generated(),
+      matchLegacyHandler: isLegacySourcePetHookHandler,
+    });
+    expect(JSON.stringify(migrated.config)).toContain('/usr/local/bin/my-hook');
+    expect(JSON.stringify(migrated.config)).not.toContain('/Old/Happier.app');
+    expect(rollbackMigratedHookConfig(migrated, generated())).toEqual(mixed);
   });
 });

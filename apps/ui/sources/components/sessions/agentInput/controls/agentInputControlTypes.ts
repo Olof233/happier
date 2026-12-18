@@ -4,6 +4,7 @@ export type AgentInputControlId =
     | 'engine'
     | 'mode'
     | 'goal'
+    | 'handoffNotes'
     | 'permission'
     | 'actionMenu'
     | 'profile'

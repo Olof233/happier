@@ -22,7 +22,11 @@ import {
     type PetCompanionTrayItem,
 } from '@/components/pets/activity';
 import { useMergedPetCompanionActivityModel } from '@/components/pets/external/useMergedPetCompanionActivityModel';
-import { useOpenExternalSourceTrayItem } from '@/components/pets/external/useOpenExternalSourceTrayItem';
+import {
+    useMarkShadowedExternalSourcesRead,
+    useOpenExternalSourceTrayItem,
+} from '@/components/pets/external/useOpenExternalSourceTrayItem';
+import { useOpenLocalChatTrayItem } from '@/desktop/local/useOpenLocalChatTrayItem';
 import {
     type PetPointerDragMove,
     usePetPointerDragSession,
@@ -32,7 +36,7 @@ import {
     resolvePetCompanionOverlayMetrics,
     type PetCompanionOverlayMetrics,
 } from '@/components/pets/render/petCompanionDisplayMetrics';
-import { usePetSpritesheetSource } from '@/components/pets/render/usePetSpritesheetSource';
+import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import type { SelectedPetPackageSource } from '@/components/pets/source/resolveSelectedPetPackage';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -126,7 +130,8 @@ function PetAppShellCompanionRuntime(props: Readonly<{
     const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
     const petsAnimationSpeeds = useLocalSetting('petsAnimationSpeeds');
     const desktopPetOverlayCapsuleOpacity = useLocalSetting('desktopPetOverlayCapsuleOpacity');
-    const spritesheetSource = usePetSpritesheetSource(props.source, DEFAULT_BUILT_IN_PET_ID);
+    const spritesheet = usePetSpritesheetSourceResult(props.source, DEFAULT_BUILT_IN_PET_ID);
+    const spritesheetSource = spritesheet.source;
     const drag = useAppShellPetDrag();
     const geometry = React.useMemo(
         () => resolveDesktopPetOverlayGeometry(petsCompanionSizeScale),
@@ -146,6 +151,8 @@ function PetAppShellCompanionRuntime(props: Readonly<{
     const applyLocalSettings = useApplyLocalSettings();
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
     const openExternal = useOpenExternalSourceTrayItem();
+    const openLocal = useOpenLocalChatTrayItem();
+    const markShadowedExternalSourcesRead = useMarkShadowedExternalSourcesRead();
     React.useEffect(() => {
         setTrayOpen((current) => {
             if (trayItemCount === 0) return false;
@@ -157,10 +164,11 @@ function PetAppShellCompanionRuntime(props: Readonly<{
         await openDesktopPetOverlayTrayItem({
             item,
             executor: actionExecutor,
-            showMainWindow: async () => undefined,
             openExternal,
+            openLocal,
+            markShadowedExternalSourcesRead,
         });
-    }, [actionExecutor, openExternal]);
+    }, [actionExecutor, markShadowedExternalSourcesRead, openExternal, openLocal]);
     const handleQuickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
         await sendDesktopPetOverlayQuickReply({ item, message, executor: actionExecutor });
     }, [actionExecutor]);
@@ -201,6 +209,7 @@ function PetAppShellCompanionRuntime(props: Readonly<{
                 hitboxTestID="pet-app-shell-companion-hitbox"
                 spriteTestID="pet-app-shell-companion-sprite"
                 spritesheetSource={spritesheetSource}
+                atlasHeight={spritesheet.atlasHeight}
                 scale={drag.metrics.scale}
                 dragTargetRef={drag.dragTargetRef}
                 pointerHandlers={drag.pointerHandlers}
@@ -225,8 +234,10 @@ function PetAppShellCompanionRuntime(props: Readonly<{
                     trayCount={trayItemCount}
                     trayOpen={trayOpen}
                     onTrayOpenChange={setTrayOpen}
-                    onTuck={handleTuck}
+                    onOpenSources={() => undefined}
+                    onHide={handleTuck}
                     onManage={() => undefined}
+                    onQuit={() => undefined}
                     style={[
                         styles.contextExpanded,
                         { bottom: geometry.windowHeight - APP_SHELL_CONTEXT_ACTION_SHOULDER_BOTTOM_OFFSET_PX },

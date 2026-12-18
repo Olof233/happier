@@ -187,6 +187,44 @@ describe('buildActivityLocalNotificationContent', () => {
         expect(notification.data.requestId).toBe('req-private');
     });
 
+    it('keeps local chat reminder payloads metadata-only and carries the local session target', async () => {
+        const { buildActivityLocalNotificationContent } = await import('./buildActivityLocalNotificationContent');
+        const notification = buildActivityLocalNotificationContent({
+            event: {
+                kind: 'external-source',
+                key: '["codex","codex-thread-1","codex-turn-1","completed"]',
+                machineId: 'desktop-local',
+                serverId: 'desktop-local',
+                desktopLocal: true,
+                sourceId: 'codex',
+                sourceAdapter: 'codex',
+                sourceName: 'Codex',
+                sessionId: 'codex-thread-1',
+                sessionKey: 'lchat_1',
+                runId: 'codex-turn-1',
+                noticeKind: 'completed',
+                sequence: 1,
+                localChatSessionId: 'lchat_1',
+            },
+            session: null,
+            serverUrl: 'https://stack.example.test',
+        });
+        expect(notification.title).toBe('Codex');
+        expect(notification.body).not.toContain('secret');
+        const serialized = JSON.stringify(notification);
+        expect(serialized).not.toContain('/synthetic/private/path');
+        expect(serialized).not.toContain('secret prompt body');
+        expect(notification.data).toEqual({
+            externalSourceNotice: expect.objectContaining({
+                localChatSessionId: 'lchat_1',
+                desktopLocal: true,
+                sourceId: 'codex',
+                sessionId: 'codex-thread-1',
+                runId: 'codex-turn-1',
+            }),
+        });
+    });
+
     it('includes question options in request previews', async () => {
         const { buildActivityLocalNotificationContent } = await import('./buildActivityLocalNotificationContent');
         const notification = buildActivityLocalNotificationContent({

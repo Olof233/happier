@@ -328,6 +328,100 @@ async function readInbox(root: string): Promise<Readonly<{
   };
 }
 
+export interface LegacyS0ScannedData {
+  preferences: Record<string, unknown>;
+  sources: SourceConfig[];
+  sessions: SessionState[];
+  events: PetEvent[];
+  notificationKeys: string[];
+}
+
+export interface LegacyS0ScanResult {
+  sourceRoot: string;
+  data: LegacyS0ScannedData;
+  stages: Partial<Record<LegacyS0ImportFile, LegacyS0StageRecord>>;
+  diagnostics: LegacyS0Diagnostic[];
+}
+
+/** Read a SourcePet data root without writing any state snapshot or touching source files. */
+export async function scanLegacyS0Data(input: Readonly<{ sourceRoot: string }>): Promise<LegacyS0ScanResult> {
+  if (!path.isAbsolute(input.sourceRoot)) {
+    throw new Error('Legacy source root must be absolute');
+  }
+  const sourceRoot = await realpath(input.sourceRoot).catch(() => null);
+  if (!sourceRoot) throw new Error('Legacy source root was not found');
+  const rootStats = await lstat(sourceRoot);
+  if (!rootStats.isDirectory()) throw new Error('Legacy source root must be a directory');
+  const now = 0;
+  const preferences = await readPreferences(sourceRoot);
+  const sources = await readSources(sourceRoot);
+  const sessions = await readSessions(sourceRoot);
+  const notifications = await readNotifications(sourceRoot);
+  const inbox = await readInbox(sourceRoot);
+  const diagnostics: LegacyS0Diagnostic[] = [
+    ...diagnosticFor('preferences', preferences.error),
+    ...diagnosticFor('sources', sources.error),
+    ...diagnosticFor('sessions', sessions.error),
+    ...diagnosticFor('notifications', notifications.error),
+    ...diagnosticFor('inbox', inbox.error),
+  ];
+  const events = inbox.error
+    ? mergeEvents([], sessions.value?.pending ?? [])
+    : mergeEvents([], [...(sessions.value?.pending ?? []), ...inbox.events]);
+  const data: LegacyS0ScannedData = {
+    preferences: !preferences.error && preferences.value ? preferences.value : {},
+    sources: !sources.error && sources.value ? sources.value : [],
+    sessions: !sessions.error && sessions.value ? sessions.value.sessions : [],
+    events,
+    notificationKeys: !notifications.error && notifications.value
+      ? mergeNotificationKeys([], notifications.value)
+      : [],
+  };
+  const stages: Partial<Record<LegacyS0ImportFile, LegacyS0StageRecord>> = {
+    preferences: stageFor(undefined, {
+      present: preferences.present,
+      digest: preferences.digest,
+      schemaVersion: preferences.schemaVersion,
+      imported: preferences.value ? 1 : 0,
+      rejected: preferences.error ? 1 : 0,
+      error: preferences.error,
+    }, now),
+    sources: stageFor(undefined, {
+      present: sources.present,
+      digest: sources.digest,
+      schemaVersion: sources.schemaVersion,
+      imported: sources.value?.length ?? 0,
+      rejected: sources.error ? 1 : 0,
+      error: sources.error,
+    }, now),
+    sessions: stageFor(undefined, {
+      present: sessions.present,
+      digest: sessions.digest,
+      schemaVersion: sessions.schemaVersion,
+      imported: sessions.value?.sessions.length ?? 0,
+      rejected: sessions.error ? 1 : 0,
+      error: sessions.error,
+    }, now),
+    notifications: stageFor(undefined, {
+      present: notifications.present,
+      digest: notifications.digest,
+      schemaVersion: notifications.schemaVersion,
+      imported: notifications.value?.length ?? 0,
+      rejected: notifications.error ? 1 : 0,
+      error: notifications.error,
+    }, now),
+    inbox: stageFor(undefined, {
+      present: inbox.present,
+      digest: inbox.digest,
+      schemaVersion: 1,
+      imported: inbox.events.length,
+      rejected: inbox.rejected,
+      error: inbox.error,
+    }, now),
+  };
+  return { sourceRoot, data, stages, diagnostics };
+}
+
 function emptyState(sourceRoot: string, now: number): LegacyS0ImportStateV1 {
   return {
     version: LEGACY_S0_IMPORT_VERSION,

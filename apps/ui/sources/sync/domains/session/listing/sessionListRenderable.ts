@@ -42,6 +42,7 @@ import {
     deriveSessionRuntimePresentationState,
     resolveSessionRuntimePresenceFields,
 } from '../attention/deriveSessionRuntimePresentationState';
+import { resolveProviderTurnId } from '../identity/managedExternalIdentity';
 
 export { derivePendingRequestFlagsFromAgentState } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
@@ -55,6 +56,12 @@ export interface SessionListRenderableMetadata {
     sessionRepositoryV1?: SessionRepositoryV1 | null;
     /** Canonical Agent identity resolved before discarding full metadata evidence. */
     flavor?: string | null;
+    /** Native provider session identity retained for cross-source task correlation. */
+    codexSessionId?: string | null;
+    claudeSessionId?: string | null;
+    opencodeSessionId?: string | null;
+    /** Provider turn identity projected from the latest turn / turns projection. */
+    providerTurnId?: string | null;
     directTranscriptPendingV1?: true;
     directSessionV1?: {
         v: 1;
@@ -241,7 +248,14 @@ export function deriveSessionListRenderableHasUnreadMessagesFromPatch(params: Re
     });
 }
 
-export function buildSessionListRenderableMetadata(metadata: Metadata | null | undefined): SessionListRenderableMetadata | null {
+export function buildSessionListRenderableMetadata(
+    metadata: Metadata | null | undefined,
+    turnIdentity?: Readonly<{
+        latestTurnId?: string | null;
+        sessionTurns?: Session['sessionTurns'];
+        providerTurnId?: string | null;
+    }>,
+): SessionListRenderableMetadata | null {
     if (!metadata) return null;
     const agentActivityEntries = readSessionAgentActivityEntriesFromMetadata(metadata);
     const directSessionV1 = (() : DirectSessionRenderableMetadata | null => {
@@ -287,6 +301,14 @@ export function buildSessionListRenderableMetadata(metadata: Metadata | null | u
         machineId: typeof metadata.machineId === 'string' ? metadata.machineId : null,
         sessionRepositoryV1: readSessionRepositoryV1FromMetadata(metadata),
         flavor: resolveAgentIdFromSessionMetadata(metadata),
+        codexSessionId: typeof metadata.codexSessionId === 'string' ? metadata.codexSessionId : null,
+        claudeSessionId: typeof metadata.claudeSessionId === 'string' ? metadata.claudeSessionId : null,
+        opencodeSessionId: typeof metadata.opencodeSessionId === 'string' ? metadata.opencodeSessionId : null,
+        providerTurnId: resolveProviderTurnId({
+            latestTurnId: turnIdentity?.latestTurnId ?? null,
+            providerTurnId: turnIdentity?.providerTurnId ?? null,
+            sessionTurns: turnIdentity?.sessionTurns ?? null,
+        }),
         ...(metadata.directTranscriptPendingV1 === true ? { directTranscriptPendingV1: true } : {}),
         directSessionV1,
         readStateV1,
@@ -351,7 +373,10 @@ export function buildSessionListRenderableFromSession(
         lastViewedSessionSeq: normalizeLastViewedSessionSeq(session.lastViewedSessionSeq),
         metadataVersion: session.metadataVersion,
         agentStateVersion: session.agentStateVersion,
-        metadata: buildSessionListRenderableMetadata(session.metadata),
+        metadata: buildSessionListRenderableMetadata(session.metadata, {
+            latestTurnId: readSessionLatestTurnId(session),
+            sessionTurns: session.sessionTurns ?? null,
+        }),
         thinking: runtimePresence.thinking,
         thinkingAt: runtimePresence.thinkingAt,
         presence: session.presence,
@@ -565,6 +590,10 @@ function areSessionListRenderableMetadataEqual(
         && (previous.machineId ?? null) === (next.machineId ?? null)
         && areSessionRepositoriesEqual(previous.sessionRepositoryV1, next.sessionRepositoryV1)
         && (previous.flavor ?? null) === (next.flavor ?? null)
+        && (previous.codexSessionId ?? null) === (next.codexSessionId ?? null)
+        && (previous.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
+        && (previous.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
+        && (previous.providerTurnId ?? null) === (next.providerTurnId ?? null)
         && previous.directTranscriptPendingV1 === next.directTranscriptPendingV1
         && (previous.directSessionV1?.v ?? null) === (next.directSessionV1?.v ?? null)
         && (previous.directSessionV1?.providerId ?? null) === (next.directSessionV1?.providerId ?? null)
@@ -809,6 +838,10 @@ function areSessionListRenderableEmbeddedRowMetadataEqual(
         && (previous.machineId ?? null) === (next.machineId ?? null)
         && areSessionRepositoriesEqual(previous.sessionRepositoryV1, next.sessionRepositoryV1)
         && (previous.flavor ?? null) === (next.flavor ?? null)
+        && (previous.codexSessionId ?? null) === (next.codexSessionId ?? null)
+        && (previous.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
+        && (previous.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
+        && (previous.providerTurnId ?? null) === (next.providerTurnId ?? null)
         && previous.directTranscriptPendingV1 === next.directTranscriptPendingV1
         && (previous.directSessionV1?.v ?? null) === (next.directSessionV1?.v ?? null)
         && (previous.directSessionV1?.providerId ?? null) === (next.directSessionV1?.providerId ?? null)

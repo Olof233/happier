@@ -23,6 +23,7 @@ import {
 import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import { getFeatureBuildPolicyDecision } from './featureBuildPolicy';
 import { resolveLocalFeaturePolicyEnabled, type FeatureLocalPolicySettings } from './featureLocalPolicy';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 const evaluateFeatureDecision = evaluateFeatureDecisionBase;
 
@@ -37,7 +38,7 @@ export type ServerFeaturesMainSelectionSnapshot =
 const LOADING_SERVER_FEATURES_SNAPSHOT = Object.freeze({ status: 'loading' as const });
 
 export function useServerFeaturesRuntimeSnapshot(options?: Readonly<{ enabled?: boolean }>): ServerFeaturesRuntimeSnapshot {
-    const enabled = options?.enabled ?? true;
+    const enabled = (options?.enabled ?? true) && !isDesktopLocalMode();
     const [snapshot, setSnapshot] = React.useState<ServerFeaturesRuntimeSnapshot>(() => {
         if (!enabled) return LOADING_SERVER_FEATURES_SNAPSHOT;
         const cached = getCachedServerFeaturesSnapshot();
@@ -139,7 +140,7 @@ export function useServerFeaturesSnapshotForServerId(
     serverIdRaw: string | null | undefined,
     options?: Readonly<{ enabled?: boolean }>,
 ): ServerFeaturesRuntimeSnapshot {
-    const enabled = options?.enabled ?? true;
+    const enabled = (options?.enabled ?? true) && !isDesktopLocalMode();
     const serverId = normalizeId(serverIdRaw);
     const [snapshot, setSnapshot] = React.useState<ServerFeaturesRuntimeSnapshot>(() => {
         if (!enabled) return LOADING_SERVER_FEATURES_SNAPSHOT;
@@ -246,7 +247,7 @@ export function useServerFeaturesMainSelectionSnapshot(
     serverIdsRaw: ReadonlyArray<string>,
     options?: Readonly<{ enabled?: boolean }>,
 ): ServerFeaturesMainSelectionSnapshot {
-    const enabled = options?.enabled ?? true;
+    const enabled = (options?.enabled ?? true) && !isDesktopLocalMode();
     const serverIdsKey = React.useMemo(() => buildNormalizedServerIdsKey(serverIdsRaw), [serverIdsRaw]);
     const serverIds = React.useMemo(() => readNormalizedServerIdsFromKey(serverIdsKey), [serverIdsKey]);
 
@@ -348,6 +349,59 @@ export function useServerFeaturesMainSelectionSnapshot(
     }, [enabled, serverIds]);
 
     return state;
+}
+
+/**
+ * Desktop local mode never probes a relay for feature bits. It evaluates the same build/local
+ * policy and dependency rules against local-only availability: the pet companion surface is
+ * available locally, remote/account-scoped surfaces are disabled.
+ */
+export function resolveDesktopLocalFeatureDecision(params: {
+    featureId: FeatureId;
+    settings: FeatureLocalPolicySettings;
+    scope?: FeatureDecisionScope;
+}): FeatureDecision {
+    const scope: FeatureDecisionScope = params.scope ?? { scopeKind: 'main_selection' };
+    const memo = new Map<FeatureId, FeatureDecision>();
+
+    const resolveDecision = (featureId: FeatureId): FeatureDecision => {
+        const cached = memo.get(featureId);
+        if (cached) return cached;
+
+        const buildPolicy = getFeatureBuildPolicyDecision(featureId);
+        const localPolicyEnabled = resolveLocalFeaturePolicyEnabled(featureId, params.settings);
+        const serverRepresented = isFeatureServerRepresented(featureId);
+        const forceDisabled = featureId === 'updates.ota'
+            || featureId === 'app.analytics'
+            || featureId === 'app.crashReports'
+            || featureId === 'bugReports';
+        const serverEnabled = !forceDisabled && (featureId === 'pets.companion' ? true : !serverRepresented);
+
+        const base = evaluateFeatureDecision({
+            featureId,
+            scope,
+            supportsClient: true,
+            buildPolicy,
+            localPolicyEnabled,
+            serverSupported: true,
+            serverEnabled,
+        });
+
+        if (base.state !== 'enabled') {
+            memo.set(featureId, base);
+            return base;
+        }
+
+        const withDependencies = applyFeatureDependencies({
+            featureId,
+            baseDecision: base,
+            resolveDependencyDecision: (depId) => resolveDecision(depId),
+        });
+        memo.set(featureId, withDependencies);
+        return withDependencies;
+    };
+
+    return resolveDecision(params.featureId);
 }
 
 export function resolveRuntimeFeatureDecisionFromSnapshot(params: {

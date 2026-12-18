@@ -47,10 +47,19 @@ describe('ClaudeSdkAgentBackend runtime bootstrap', () => {
   });
 
   it.each([
-    { error: { type: 'overloaded_error', message: 'API Error: 529 Overloaded.' }, kind: 'capacity', limitCategory: 'capacity' },
-    { error: { type: 'usage_limit_reached', message: 'Usage limit reached' }, kind: 'usage_limit', limitCategory: 'usage_limit' },
-    { error: { type: 'authentication_error', message: 'OAuth token has expired' }, kind: 'auth_expired', limitCategory: 'auth_invalid' },
-  ])('preserves $kind classification when an SDK result rejects the turn', async ({ error, kind, limitCategory }) => {
+    { name: 'capacity error', error: { type: 'overloaded_error', message: 'API Error: 529 Overloaded.' },
+      kind: 'capacity', limitCategory: 'capacity', detail: 'error_during_execution' },
+    { name: 'usage error', error: { type: 'usage_limit_reached', message: 'Usage limit reached' },
+      kind: 'usage_limit', limitCategory: 'usage_limit', detail: 'error_during_execution' },
+    { name: 'authentication error', error: { type: 'authentication_error', message: 'OAuth token has expired' },
+      kind: 'auth_expired', limitCategory: 'auth_invalid', detail: 'error_during_execution' },
+    { name: 'usage error with success subtype', error: undefined,
+      kind: 'usage_limit', limitCategory: 'usage_limit', detail: 'usage_limit',
+      terminal: { subtype: 'success', api_error_status: 429, result: "You've hit your session limit" } },
+    { name: 'unclassified error with success subtype', error: undefined,
+      kind: null, limitCategory: null, detail: 'error_during_execution',
+      terminal: { subtype: 'success', result: 'Raw provider diagnostic' } },
+  ])('preserves failure diagnostics for $name', async ({ error, kind, limitCategory, detail, terminal }) => {
     const releaseResult = createDeferred<void>();
     // query is the Claude subprocess transport boundary; the provider classifiers stay real.
     queryMock.mockImplementation((params: { prompt: AsyncIterable<SDKMessage> }) => ({
@@ -59,7 +68,61 @@ describe('ClaudeSdkAgentBackend runtime bootstrap', () => {
         for await (const _prompt of params.prompt) {
           await releaseResult.promise;
           yield { type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 1,
-            session_id: 'sess_failure', error };
+            session_id: 'sess_failure', error, ...terminal };
+        }
+      },
+      interrupt: vi.fn(async () => {}),
+    }));
+    const { ClaudeSdkAgentBackend } = await import('./ClaudeSdkAgentBackend');
+    const backend = new ClaudeSdkAgentBackend({ cwd: '/tmp', modelId: 'default', permissionHandler: noToolsPermissionHandler() });
+    const errorDetails: Array<string | undefined> = [];
+    backend.onMessage((message) => {
+      if (message.type === 'status' && message.status === 'error') errorDetails.push(message.detail);
+    });
+    try {
+      const { sessionId } = await backend.startSession();
+      await backend.sendPrompt(sessionId, 'hi');
+      const failure = expect(backend.waitForResponseComplete()).rejects.toMatchObject({
+        message: expect.stringContaining(detail),
+        runtimeAuthClassification: kind === null ? null : { kind, limitCategory, serviceId: 'claude-subscription' },
+      });
+      releaseResult.resolve();
+      await failure;
+      expect(errorDetails).toEqual([detail]);
+    } finally {
+      releaseResult.resolve();
+      await backend.dispose();
+    }
+  });
+
+  it('resolves prompt acceptance from the provider replay echo with the provider-attributed run id', async () => {
+    let echoedUuid: string | null = null;
+    queryMock.mockImplementation((params: { prompt: AsyncIterable<SDKMessage> }) => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'system', subtype: 'init', session_id: 'sess_echo' };
+        for await (const promptMessage of params.prompt) {
+          const uuid = (promptMessage as { uuid?: unknown }).uuid;
+          if (typeof uuid !== 'string') continue;
+          echoedUuid = uuid;
+          yield {
+            type: 'user',
+            uuid,
+            parent_tool_use_id: null,
+            message: { role: 'user', content: [] },
+          } as SDKMessage;
+          yield {
+            type: 'assistant',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'ECHO_OK' }] },
+          } as SDKMessage;
+          yield {
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            result: 'DONE',
+            num_turns: 1,
+            session_id: 'sess_echo',
+            user_message_uuids: [uuid],
+          } as SDKMessage;
         }
       },
       interrupt: vi.fn(async () => {}),
@@ -68,14 +131,117 @@ describe('ClaudeSdkAgentBackend runtime bootstrap', () => {
     const backend = new ClaudeSdkAgentBackend({ cwd: '/tmp', modelId: 'default', permissionHandler: noToolsPermissionHandler() });
     try {
       const { sessionId } = await backend.startSession();
-      await backend.sendPrompt(sessionId, 'hi');
-      const failure = expect(backend.waitForResponseComplete()).rejects.toMatchObject({
-        runtimeAuthClassification: { kind, limitCategory, serviceId: 'claude-subscription' },
+      const acceptance = await backend.sendPromptWithAcceptance(sessionId, 'hello');
+      expect(echoedUuid).toBeTruthy();
+      expect(acceptance).toEqual({
+        accepted: true,
+        runId: echoedUuid,
+        basis: 'provider_echo',
       });
-      releaseResult.resolve();
-      await failure;
+      await backend.waitForResponseComplete();
     } finally {
-      releaseResult.resolve();
+      await backend.dispose();
+    }
+  });
+
+  it('rejects prompt acceptance when the provider fails after the prompt was enqueued', async () => {
+    queryMock.mockImplementation((params: { prompt: AsyncIterable<SDKMessage> }) => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'system', subtype: 'init', session_id: 'sess_fail_after_enqueue' };
+        for await (const _promptMessage of params.prompt) {
+          await Promise.resolve();
+          throw new Error('429 Too Many Requests');
+        }
+      },
+      interrupt: vi.fn(async () => {}),
+    }));
+    const { ClaudeSdkAgentBackend } = await import('./ClaudeSdkAgentBackend');
+    const backend = new ClaudeSdkAgentBackend({ cwd: '/tmp', modelId: 'default', permissionHandler: noToolsPermissionHandler() });
+    try {
+      const { sessionId } = await backend.startSession();
+      await expect(backend.sendPromptWithAcceptance(sessionId, 'hello')).rejects.toThrow('429 Too Many Requests');
+    } finally {
+      await backend.dispose();
+    }
+  });
+
+  it('never leaks an unhandled rejection for unknown/disposed sessions and recovers after cancellation for the next turn', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    const firstPromptSeen = createDeferred<void>();
+    let turn = 0;
+    queryMock.mockImplementation((params: { prompt: AsyncIterable<SDKMessage> }) => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'system', subtype: 'init', session_id: 'sess_recover' };
+        for await (const promptMessage of params.prompt) {
+          const uuid = (promptMessage as { uuid?: unknown }).uuid;
+          if (typeof uuid !== 'string') continue;
+          turn += 1;
+          if (turn === 1) {
+            // Echo proves the CLI read stdin but is not provider acceptance; cancel before a model answer.
+            yield {
+              type: 'user',
+              uuid,
+              parent_tool_use_id: null,
+              message: { role: 'user', content: [] },
+            } as SDKMessage;
+            firstPromptSeen.resolve();
+            continue;
+          }
+          yield {
+            type: 'user',
+            uuid,
+            parent_tool_use_id: null,
+            message: { role: 'user', content: [] },
+          } as SDKMessage;
+          yield {
+            type: 'assistant',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'RECOVERED' }] },
+          } as SDKMessage;
+          yield {
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            result: 'DONE',
+            num_turns: 1,
+            session_id: 'sess_recover',
+            user_message_uuids: [uuid],
+          } as SDKMessage;
+        }
+      },
+      interrupt: vi.fn(async () => {}),
+    }));
+    const { ClaudeSdkAgentBackend } = await import('./ClaudeSdkAgentBackend');
+    const backend = new ClaudeSdkAgentBackend({ cwd: '/tmp', modelId: 'default', permissionHandler: noToolsPermissionHandler() });
+    try {
+      await expect(backend.sendPromptWithAcceptance('missing-session', 'hello'))
+        .rejects.toThrow('Unknown sessionId: missing-session');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+
+      const { sessionId } = await backend.startSession();
+      const cancelled = backend.sendPromptWithAcceptance(sessionId, 'first');
+      await firstPromptSeen.promise;
+      await backend.cancel(sessionId);
+      await expect(cancelled).rejects.toThrow('Turn cancelled before provider acceptance');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+
+      const acceptance = await backend.sendPromptWithAcceptance(sessionId, 'second');
+      expect(acceptance.accepted).toBe(true);
+      expect(acceptance.basis).toBe('provider_echo');
+      await backend.waitForResponseComplete();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+
+      await backend.dispose();
+      await expect(backend.sendPromptWithAcceptance(sessionId, 'after dispose'))
+        .rejects.toThrow('Backend disposed');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
       await backend.dispose();
     }
   });

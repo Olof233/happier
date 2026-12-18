@@ -3,13 +3,14 @@ import { AppState, AppStateStatus, Platform } from 'react-native';
 import * as Updates from 'expo-updates';
 import { useUpdates as useExpoUpdates } from 'expo-updates';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 let otaRuntimeStarted = false;
 let otaAppStateSubscription: { remove: () => void } | null = null;
 let otaCheckInFlight: Promise<void> | null = null;
 
 function shouldManageOtaUpdates(): boolean {
-    return !__DEV__ && Platform.OS !== 'web';
+    return !isDesktopLocalMode() && !__DEV__ && Platform.OS !== 'web';
 }
 
 async function runSingleFlightOtaCheck(): Promise<void> {

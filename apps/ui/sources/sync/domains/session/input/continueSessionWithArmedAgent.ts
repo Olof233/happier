@@ -7,6 +7,8 @@ import {
     type SessionAgentTransitionInputV1,
     type SessionAgentTransitionRejectedCodeV1,
     type SessionAgentTransitionResultV1,
+    type SessionHandoffContextModeV1,
+    type SessionHandoffContextV1,
 } from '@happier-dev/protocol';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 
@@ -52,6 +54,14 @@ export type ArmedAgentContinuationSubmission = ArmedAgentContinuationLabels & Re
     intent: ComposerAgentContinuationIntentV1;
     /** Canonical committed intent; the composer's local choice may be newer. */
     committedPermissionMode?: string | null;
+    /**
+     * Optional structured handoff notes explicitly supplied by the user (and
+     * reference-only suggestions derived from trusted Session facts). Absent
+     * means the ordinary transcript-only replay is used unchanged.
+     */
+    handoffContext?: SessionHandoffContextV1;
+    /** Explicit complete-draft replacement for notes saved in the editor. */
+    handoffContextMode?: SessionHandoffContextModeV1;
     /** The exact input the composer submitted, already normalized by its owner. */
     input: Readonly<{
         text: string;
@@ -556,8 +566,15 @@ export async function continueSessionWithArmedAgent(
             ...(submission.intent.sourceBackendTarget ? { expectedCurrentBackendTarget: submission.intent.sourceBackendTarget } : {}),
             selection: submission.intent.selection,
             input: buildArmedAgentContinuationTransitionInput(submission),
+            ...(submission.handoffContext ? { handoffContext: submission.handoffContext } : {}),
+            ...(submission.handoffContext && submission.handoffContextMode
+                ? { handoffContextMode: submission.handoffContextMode }
+                : {}),
         },
     });
+    // The scope/session may have changed while the RPC was in flight. Never
+    // return an answer from the old scope to a caller that could act on it.
+    if (options?.isCurrent?.() === false) return refuseLocally(null);
     return {
         result,
         disposition: resolveArmedAgentContinuationDisposition(result, {

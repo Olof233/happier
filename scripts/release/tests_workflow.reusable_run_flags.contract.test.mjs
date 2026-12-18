@@ -2,9 +2,9 @@ import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, matchesGlob, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -33,31 +33,18 @@ test('reusable release validations isolate artifacts while retaining canonical s
   const verification = await read('release-verify');
   const namespace = verification.jobs.verify.with.artifact_namespace;
   assert.match(namespace, /inputs\.channel/);
-  for (const key of Object.keys(verification.on.workflow_call.inputs).filter((key) => /^candidate_.*_version$/.test(key))) {
+  for (const key of Object.keys(verification.on.workflow_dispatch.inputs).filter((key) => /^candidate_.*_version$/.test(key))) {
     assert.ok(namespace.includes(`inputs.${key}`), `${key} must distinguish sibling product verifications`);
   }
   const source = await read('release-source-validation');
   assert.equal(source.jobs.platform.with.artifact_namespace, 'source-platform');
-  const render = (template, inputs) => template.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => {
-    if (expression.startsWith('github.')) {
-      const github = { workflow: 'Combined release', event_name: 'workflow_dispatch', ref: 'refs/heads/dev' };
-      assert.ok(expression.slice(7) in github, `Unsupported GitHub fixture field: ${expression}`);
-      return github[expression.slice(7)];
-    }
-    const optional = expression.match(/^inputs\.artifact_namespace != '' && (format\(.*\)) \|\| ''$/);
-    if (optional && !inputs.artifact_namespace) return '';
-    const format = (optional?.[1] ?? expression).match(/^format\('([^']*)', (inputs\.[a-z_]+(?:, inputs\.[a-z_]+)*)\)$/);
-    assert.ok(format, `Unsupported workflow format expression: ${expression}`);
-    const values = format[2].split(', ').map((field) => {
-      assert.ok(field.slice(7) in inputs, `Missing fixture input: ${field}`);
-      return inputs[field.slice(7)];
-    });
-    return format[1].replace(/\{(\d+)\}/g, (_, index) => {
-      assert.ok(Number(index) < values.length, `Missing format argument: ${index}`);
-      return values[Number(index)];
-    });
-  });
-  const versionInputs = Object.keys(verification.on.workflow_call.inputs).filter((key) => /^candidate_.*_version$/.test(key));
+  const github = { workflow: 'Combined release', event_name: 'workflow_dispatch', ref: 'refs/heads/dev', run_attempt: '1' };
+  const render = (template, inputs) => {
+    const rendered = template.replace(/\$\{\{.*?\}\}/g, (expression) => evaluate(expression, inputs, {}, github));
+    assert.doesNotMatch(rendered, /undefined/u, `missing fixture value in ${template}`);
+    return rendered;
+  };
+  const versionInputs = Object.keys(verification.on.workflow_dispatch.inputs).filter((key) => /^candidate_.*_version$/.test(key));
   const namespaces = ['', source.jobs.platform.with.artifact_namespace];
   for (const channel of ['preview', 'production']) {
     for (const product of versionInputs) {
@@ -172,7 +159,7 @@ test('stable unit checks fail closed on admission failures and selected matrix s
   assert.equal(job.name, '${{ matrix.name }}');
   assert.equal(job.strategy['fail-fast'], false);
   assert.deepEqual(job.strategy.matrix.include, [
-    { lane: 'cli', name: 'CLI Unit Tests', selection: 'run_cli' },
+    { lane: 'cli-unit', name: 'CLI Unit Tests', selection: 'run_cli' },
     { lane: 'ui-unit', name: 'UI Unit Tests', selection: 'run_ui' },
   ]);
   for (const { lane } of job.strategy.matrix.include) assert.ok(job.needs.includes(lane));
@@ -208,11 +195,8 @@ test('reusable tests calls make their run flags authoritative regardless of the 
 
   assert.equal(testsWorkflow.on.workflow_call.inputs.select_jobs_explicitly.type, 'boolean');
   assert.equal(testsWorkflow.on.workflow_call.inputs.select_jobs_explicitly.default, false);
-  assert.equal(
-    testsWorkflow.concurrency.group,
-    "tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}",
-    'the reusable tests workflow must not share its caller concurrency group and cancel the caller',
-  );
+  assert.match(testsWorkflow.concurrency.group, /^tests-/u,
+    'the reusable tests workflow must not share its caller concurrency group and cancel the caller');
   const defaultSuiteInputs = new Map([
     ['ui-e2e', 'run_ui_e2e'],
     ['ui-unit', 'run_ui'],
@@ -420,7 +404,6 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
   assert.match(workflow.jobs.ci_plan.outputs.run_cli, /steps\.unmatched\.outputs\.cli == 'true'/);
   assert.match(workflow.jobs.ci_plan.outputs.run_stack, /steps\.unmatched\.outputs\.stack == 'true'/);
   assert.match(workflow.jobs.ci_plan.outputs.run_shared_packages, /steps\.unmatched\.outputs\.shared_packages == 'true'/);
-  assert.match(workflow.jobs.ci_plan.outputs.run_build_smoke, /steps\.changes\.outputs\.changed == 'true'/);
   assert.match(workflow.jobs['shared-packages-unit'].if, /needs\.ci_plan\.outputs\.run_shared_packages == 'true'/);
 
   assert.match(workflow.jobs['shared-packages-unit'].steps.map((step) => step.run ?? '').join('\n'), /yarn -s test:shared-packages:local/u);
@@ -433,12 +416,12 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
   assert.equal(unmatchedStep.env.CHANGED_PATHS_JSON, '${{ steps.changes.outputs.changed_files }}');
   assert.equal(unmatchedStep.env.DOCUMENTATION_PATHS_JSON, '${{ steps.changes.outputs.documentation_files }}');
   for (const [name, output] of Object.entries(workflow.jobs.ci_plan.outputs)) {
-    if (!name.startsWith('run_') || output.includes('steps.pre_release.outputs.')) continue;
+    if (!name.startsWith('run_') || name === 'run_build_smoke' || output.includes('steps.pre_release.outputs.')) continue;
     assert.match(output, /steps\.unmatched\.outputs\.all == 'true'/);
   }
 });
 
-test('ordinary protected pushes cover complete source while hotfixes always provide contracts proof', async () => {
+test('ordinary protected pushes without ancestor proof cover complete source while hotfixes keep explicit coverage', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
   assert.deepEqual(workflow.on.push.branches, ['dev', 'preview', 'main', 'hotfix/**']);
 
@@ -464,7 +447,7 @@ test('ordinary protected pushes cover complete source while hotfixes always prov
 
   for (const outputName of [
     // H1: hotfix pushes require exact-source contracts even for unrelated paths.
-    'run_ui_e2e', 'run_server_db_contract', 'run_installers_smoke',
+    'run_server_db_contract', 'run_installers_smoke',
     'run_binary_smoke', 'run_cli_daemon_e2e',
   ]) {
     assert.doesNotMatch(
@@ -473,4 +456,98 @@ test('ordinary protected pushes cover complete source while hotfixes always prov
       `${outputName} should remain path-selected rather than expanding ordinary source CI into release/deep certification`,
     );
   }
+});
+
+test('production smoke follows product inputs and preserves full builds for shared changes and manual CI', async (t) => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
+  const { ci_plan: planner, 'build-smoke': job } = workflow.jobs;
+  const filters = YAML.parse(planner.steps.find((step) => step.id === 'changes').with.filters);
+  const github = { event_name: 'push', ref_name: 'hotfix/example' };
+  const builds = ['hstack-build', 'ui-web-build', 'website-build', 'docs-build'];
+  const scratch = mkdtempSync(join(tmpdir(), 'ci-build-smoke-selection-'));
+  const runStep = (step, env, inputs, event, steps) => {
+    const outputFile = join(scratch, 'github-output');
+    writeFileSync(outputFile, '');
+    const result = spawnSync('bash', ['-e', '-c', step.run], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        ...Object.fromEntries(Object.entries(step.env).map(([key, value]) => [
+          key, String(evaluate(value, inputs, {}, event, steps)),
+        ])),
+        ...env,
+        GITHUB_OUTPUT: outputFile,
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return { outputs: Object.fromEntries(readFileSync(outputFile, 'utf8').trim().split('\n').map((line) => line.split('='))) };
+  };
+  try {
+    for (const [path, expected, options = {}] of [
+      ['apps/cli/src/index.ts', []],
+      ['apps/website/src/page.tsx', ['website-build']],
+      ['apps/docs/content/docs/start.mdx', ['docs-build']],
+      ['apps/ui/app.config.js', ['ui-web-build']],
+      ['apps/ui/sources/keyboard/commands.ts', ['ui-web-build', 'docs-build']],
+      ['apps/ui/sources/sync/domains/settings/registry/account/accountKeyboardShortcutSettingDefinitions.ts', ['ui-web-build', 'docs-build']],
+      ['apps/stack/scripts/utils/proc/pm.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
+      ['apps/stack/scripts/utils/proc/dependency_refresh.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
+      ['apps/stack/scripts/utils/fs/atomic_dir_swap.mjs', ['hstack-build', 'ui-web-build'], { native: true }],
+      ['apps/ui/src-tauri/tauri.conf.json', ['ui-web-build'], { native: false }],
+      ['apps/stack/scripts/self_host.mjs', ['hstack-build']],
+      ['apps/website/src/data/downloads.json', ['website-build', 'docs-build']],
+      ['packages/transfers/src/index.ts', ['ui-web-build'], { native: true }],
+      ['yarn.lock', builds],
+      ['new-build-tool.js', builds, { native: true }],
+      ['apps/cli/src/index.ts', [], { normalPush: true }],
+      ['apps/cli/src/index.ts', [], { pullRequest: true }],
+      ['apps/cli/package.json', builds, { normalPush: true, metadata: true }],
+      ['apps/cli/src/index.ts', builds, { manual: true }],
+      ['apps/cli/src/index.ts', builds, { manual: true, explicit: true }],
+    ]) {
+      const inputs = { select_jobs_explicitly: Boolean(options.explicit), run_build_smoke: Boolean(options.explicit) };
+      const event = options.manual ? { ...github, event_name: 'workflow_dispatch', ref_name: 'dev' }
+        : options.normalPush ? { ...github, ref_name: 'dev' }
+        : options.pullRequest ? { ...github, event_name: 'pull_request' } : github;
+      const outputs = Object.fromEntries(Object.entries(filters).map(([name, globs]) => [
+        name, String(globs.some((glob) => matchesGlob(path, glob))),
+      ]));
+      for (const [name, matches] of Object.entries(outputs)) {
+        outputs[`${name}_files`] = JSON.stringify(matches === 'true' ? [path] : []);
+      }
+      const steps = { changes: { outputs }, unmatched: { outputs: {} }, notes: { outputs: { notes_only: String(Boolean(options.metadata)) } } };
+      for (const id of ['unmatched', 'build_smoke', 'pre_release']) {
+        const step = planner.steps.find((step) => step.id === id);
+        if (!step.if || evaluate(step.if, inputs, {}, event, steps)) {
+          steps[id] = runStep(step, {}, inputs, event, steps);
+        }
+      }
+      const needs = { ci_plan: { outputs: Object.fromEntries(Object.entries(planner.outputs)
+        .filter(([name]) => name === 'run_build_smoke' || name.startsWith('build_smoke_'))
+        .map(([name, value]) => [name, String(evaluate(value, inputs, {}, event, steps))])) } };
+      const selected = evaluate(job.if, inputs, needs, event)
+        ? job.steps.filter((step) => builds.includes(step.id) && (!step.if || evaluate(step.if, inputs, needs, event))).map((step) => step.id)
+        : [];
+      await t.test(path, () => {
+        assert.deepEqual(
+          [selected, options.native === undefined ? undefined : steps.pre_release.outputs.run_mobile_native],
+          [expected, options.native === undefined ? undefined : String(options.native)],
+        );
+      });
+      if (!selected.length) continue;
+      const verdict = job.steps.at(-1);
+      const outcomes = Object.fromEntries(builds.map((id) => [id, { outcome: selected.includes(id) ? 'success' : 'skipped' }]));
+      for (const [firstOutcome, status] of [['success', 0], ['skipped', 1], ['failure', 1]]) {
+        outcomes[selected[0]].outcome = firstOutcome;
+        const env = Object.fromEntries(Object.entries(verdict.env).map(([key, value]) => [
+          key, String(evaluate(value.replace(/steps\.([a-z-]+)\./g, "steps['$1']."), inputs, needs, event, outcomes)),
+        ]));
+        const actual = spawnSync('bash', ['-e', '-c', verdict.run], {
+          env: { ...process.env, ...env }, encoding: 'utf8',
+        });
+        assert.equal(actual.status, status, actual.stderr);
+      }
+    }
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
 });

@@ -1,5 +1,7 @@
 # SourcePet 合并 P0：源码基线与许可记录
 
+> **OLD PLAN（历史 P0 记录，非当前计划或运行指南）**：本文件是 2026-12-15 的 P0 核对记录。当前实现在本仓库 `happier/` 内，入口与数据位置见 `docs/cli-architecture.md` 的 SourcePet local desktop companion 章节；本文件不指示从父目录构建、测试或运行，也不把外层 SourcePet 当作目标运行时。
+
 核对日期：2026-12-15。
 
 ## 固定的三方源码版本
@@ -31,9 +33,20 @@
 - 合入 Happier fork 后，新增/组合代码按 Happier 的 MIT 许可保留 `LICENCE` 原文。SourcePet 父仓库自身是否单独声明许可，需要由仓库所有者决定；本轮不擅自给父仓库新增或变更许可文件。
 - 不向仓库提交用户素材、宠物原图、凭据、账号信息或聊天正文。
 
-## 工作区约束
+## 历史父目录参考依赖清单（仅参考，不是目标运行时依赖）
 
-- 父目录 `desktop/`、`native/`、`adapters/`、`packages/`、`tests/` 保留为迁移来源和回归基线。
-- `happier/` 的运行时不得依赖父目录源码或构建产物；迁移代码、测试和素材读取逻辑必须落在 Happier 包内。
-- 遵循根 `agent.md`：不提交凭据/账号资料；未经本次明确授权不推送分支/标签、不创建或发布 Release；自动化测试窗口保持隐藏。
-- 本轮授权范围包含本地按模块提交；未包含 Git push 或 GitHub Release。
+以下仅用于说明历史 SourcePet 基线在父目录中出现过哪些工程内容，全部只是只读参考/回溯材料，不得作为当前仓库的构建、测试、安装或运行依赖，也不得把其中的脚本、配置、日志或发布流程复制为当前指令：
+
+| 历史父目录内容 | 性质 | 当前处理 |
+| --- | --- | --- |
+| `desktop/`（Electron 主进程、预加载脚本、React 渲染层与旧设置/桌宠窗口） | 旧 Electron 应用实现 | 仅参考行为与交互；不得整体搬运旧 Electron 工程，当前桌面外壳由 `apps/ui` 的 Tauri + 本机 sidecar 承担。 |
+| `native/macos/`（旧桌面驻留原生组件） | 旧原生实现 | 仅参考桌面驻留行为；当前原生窗口能力在 `apps/ui/src-tauri/src/` 内实现。 |
+| `package.json`、`package-lock.json`、`vite.config.ts`、`tsconfig*.json`、`playwright.config.ts`、`scripts/`、`tests/`、`test-results/`、`build/`、`dist/`、`release/` | 旧 Node/Vite/Playwright 构建、测试、日志与打包流水线 | 旧基线依赖/产物/发布说明；禁止复制旧 Electron 工程、旧 package scripts、旧日志或旧发布流水线为当前操作步骤。 |
+| `adapters/`、`packages/core/`、`packages/bridge/` | 旧来源接入、领域逻辑与桥接实现（迁移来源） | 仅按已移植/验收的模块回溯；当前实现与测试落在 `happier/` 内，运行时不读取父目录。 |
+
+## 工作区约束（历史记录）
+
+- 历史父目录 `desktop/`、`native/`、`adapters/`、`packages/`、`tests/` 在当时保留为迁移来源和参考基线；它们不是本仓库的目标运行时或命令入口。
+- 本仓库运行时不得依赖父目录源码或构建产物；迁移代码、测试和素材读取逻辑必须落在本仓库包内。
+- 遵循本仓库 [`agent.md`](../../agent.md)：不提交凭据/账号资料；未经本次明确授权不推送分支/标签、不创建或发布 Release；自动化测试窗口保持隐藏。
+- 当时的本地按模块提交授权未包含 Git push 或 GitHub Release；历史授权不延续到新任务。

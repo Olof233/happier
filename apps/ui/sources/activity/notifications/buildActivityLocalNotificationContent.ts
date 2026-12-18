@@ -74,6 +74,51 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
         ...(params.accountId ? { accountId: params.accountId } : {}),
     };
 
+    if (params.event.kind === 'external-source') {
+        const sourceName = params.event.sourceName.trim();
+        const title = params.event.title?.trim()
+            || sourceName
+            || t('notifications.activity.defaultSessionTitle');
+        const externalSourceLabelKeys = {
+            completed: 'notifications.activity.externalSourceCompleted',
+            failed: 'notifications.activity.externalSourceFailed',
+            cancelled: 'notifications.activity.externalSourceCancelled',
+            waiting: 'notifications.activity.externalSourceWaiting',
+            unconfirmed: 'notifications.activity.externalSourceUnconfirmed',
+        } as const;
+        const label = t(externalSourceLabelKeys[params.event.noticeKind]);
+        const body = params.event.title?.trim() && sourceName ? `${sourceName} · ${label}` : label;
+        const externalSourceNotice = {
+            key: params.event.key,
+            machineId: params.event.machineId,
+            serverId: params.event.serverId,
+            sourceId: params.event.sourceId,
+            sourceAdapter: params.event.sourceAdapter,
+            sessionId: params.event.sessionId,
+            sessionKey: params.event.sessionKey,
+            runId: params.event.runId,
+            kind: params.event.noticeKind,
+            sequence: params.event.sequence,
+            ...(params.event.desktopLocal === true ? { desktopLocal: true } : {}),
+            ...(params.event.localChatSessionId ? { localChatSessionId: params.event.localChatSessionId } : {}),
+            ...(params.event.localChatRunSequence ? { localChatRunSequence: params.event.localChatRunSequence } : {}),
+        };
+        return {
+            title,
+            body,
+            data: params.event.desktopLocal === true
+                ? { externalSourceNotice }
+                : {
+                    serverUrl: params.serverUrl,
+                    ...(params.accountId ? { accountId: params.accountId } : {}),
+                    externalSourceNotice,
+                },
+            expo: {
+                channelId: PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.defaultV1,
+            },
+        };
+    }
+
     if (params.event.kind === 'ready') {
         const readyContent = buildReadyNotificationContent({
             sessionTitle: title,

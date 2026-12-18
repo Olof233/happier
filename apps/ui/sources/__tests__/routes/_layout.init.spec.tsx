@@ -25,6 +25,7 @@ const shellChromeState = vi.hoisted(() => ({
     isTauriDesktop: false,
     isTablet: true,
 }));
+const desktopLocalModeState = vi.hoisted(() => ({ value: false }));
 const desktopPetOverlayWindowState = vi.hoisted(() => ({
     value: false,
 }));
@@ -143,6 +144,9 @@ vi.mock('@/utils/platform/tauri', () => ({
     // Mirrors the real contract: `listenTauriEvent` is async, so it always resolves an unlisten
     // function. A bare `vi.fn()` resolves nothing and breaks every listener registered at boot.
     listenTauriEvent: vi.fn(async () => () => {}),
+}));
+vi.mock('@/utils/platform/desktopLocalMode', () => ({
+    isDesktopLocalMode: () => desktopLocalModeState.value,
 }));
 
 vi.mock('@/utils/platform/responsive', () => ({
@@ -430,6 +434,7 @@ describe('app/_layout init resilience', () => {
         bootCredentialsState.value = null;
         shellChromeState.isTauriDesktop = false;
         shellChromeState.isTablet = true;
+        desktopLocalModeState.value = false;
         desktopPetOverlayWindowState.value = false;
         authContextState.liveIsAuthenticated = null;
         notificationNativeState.unavailable = false;
@@ -1037,6 +1042,18 @@ describe('app/_layout init resilience', () => {
         const screen = await renderSettledRootLayout();
 
         expect(screen.tree.findAllByType('DesktopLocalSetupRuntime' as any)).toHaveLength(1);
+    });
+
+    it('keeps desktop-local mode free of account restore, managed setup warmup and the legacy setup lifecycle', async () => {
+        bootCredentialsState.value = { token: 'token', secret: 'secret' };
+        shellChromeState.isTauriDesktop = true;
+        desktopLocalModeState.value = true;
+
+        const screen = await renderSettledRootLayout();
+
+        expect(syncRestoreMock).not.toHaveBeenCalled();
+        expect(desktopSetupInspectMock).not.toHaveBeenCalled();
+        expect(screen.tree.findAllByType('DesktopLocalSetupRuntime' as any)).toHaveLength(0);
     });
 
     it('never mounts the setup lifecycle before sign-in, off desktop, or in the pet overlay window', async () => {

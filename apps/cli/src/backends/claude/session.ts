@@ -219,6 +219,36 @@ async function resolveProvenNativeClaudeTranscriptPath(params: Readonly<{
         : null;
 }
 
+async function resolveProvenObservedNativeClaudeTranscriptPath(params: Readonly<{
+    sessionId: string;
+    transcriptPath: string;
+}>): Promise<string | null> {
+    if (!isClaudeNativeTranscriptPathCandidate(params)) return null;
+    const proven = await isProvenClaudeTranscriptPath(params);
+    if (proven) return params.transcriptPath;
+    let hasContent = false;
+    try {
+        const stats = statSync(params.transcriptPath);
+        hasContent = stats.isFile() && stats.size > 0;
+    } catch {
+        hasContent = false;
+    }
+    // An existing non-empty transcript that does not prove this identity is a final mismatch.
+    if (hasContent) return null;
+    // Native Claude can report a completed result slightly before flushing its JSONL file.
+    // Wait briefly for that file to materialize, then let the existing proof owner decide.
+    const timeoutMs = configuration.claudeTranscriptRepairWaitForToolUseIdsTimeoutMs;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return null;
+    const pollIntervalMs = configuration.claudeTranscriptRepairWaitForToolUseIdsPollIntervalMs;
+    const effectivePollIntervalMs = Number.isFinite(pollIntervalMs) && pollIntervalMs >= 10 ? pollIntervalMs : 25;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, effectivePollIntervalMs));
+        if (await isProvenClaudeTranscriptPath(params)) return params.transcriptPath;
+    }
+    return null;
+}
+
 function isReachableClaudeTranscriptPath(transcriptPath: string | null): boolean {
     if (!transcriptPath) return false;
     try {
@@ -930,7 +960,10 @@ export class Session {
                 const observedTranscriptPathIsProven = await isProvenClaudeTranscriptPath({ sessionId, transcriptPath: observedTranscriptPath });
                 const metadataTranscriptPath = observedTranscriptPathIsProven
                     ? observedTranscriptPath
-                    : await resolveProvenNativeClaudeTranscriptPath({ sessionId, workingDirectory: this.path });
+                    : (nextTranscriptPath && observedTranscriptPath === nextTranscriptPath
+                        ? await resolveProvenObservedNativeClaudeTranscriptPath({ sessionId, transcriptPath: nextTranscriptPath })
+                        : null)
+                        ?? await resolveProvenNativeClaudeTranscriptPath({ sessionId, workingDirectory: this.path });
                 // A newer observation can arrive while complete-record proof is being read.
                 if (this.sessionId !== sessionId || this.transcriptPath !== observedTranscriptPath) return;
                 if (!canPublishSessionResumeIdentity({ isExistingResume: false, hasResumeEvidence: Boolean(metadataTranscriptPath) })) return;

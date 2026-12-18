@@ -206,6 +206,35 @@ describe('AuthContext Account change on one Home', () => {
         }
     });
 
+    it('keeps device-local theme and pet settings across account switches and logout', async () => {
+        installServer({ 'account-a': organization(1, 'a-folder'), 'account-b': organization(1, 'b-folder') });
+        const app = await bootApp();
+        try {
+            const { loadLocalSettings, loadThemePreference } = await import('@/sync/domains/state/persistence');
+            const deviceSettings = {
+                themePreference: 'dark' as const,
+                petsCompanionWidthPx: 144,
+                petsCompanionSizeScale: 1.15,
+                desktopPetOverlayCapsuleOpacity: 0.35,
+                desktopPetOverlayOffset: { x: 7, y: -5 },
+            };
+            app.storage.getState().applyLocalSettings(deviceSettings);
+            await app.signIn('account-a');
+            await app.signIn('account-b');
+            expect(loadLocalSettings()).toMatchObject(deviceSettings);
+            expect(loadThemePreference()).toBe('dark');
+            expect(app.storage.getState().localSettings).toMatchObject(deviceSettings);
+            await app.signOut();
+            expect(loadLocalSettings()).toMatchObject(deviceSettings);
+            expect(app.storage.getState().localSettings).toMatchObject(deviceSettings);
+            await app.signIn('account-a');
+            expect(loadLocalSettings()).toMatchObject(deviceSettings);
+        } finally {
+            await app.signOut();
+            await app.unmount();
+        }
+    });
+
     it('withdraws A from the store on sign out, before anyone else signs in', async () => {
         installServer({ 'account-a': organization(50, 'a-private-folder') });
         const app = await bootApp();

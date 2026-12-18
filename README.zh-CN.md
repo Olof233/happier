@@ -276,6 +276,24 @@ happier opencode   # OpenCode
 
 分步指南请见 [guides.happier.dev](https://guides.happier.dev)。
 
+## 本地桌宠（开发中）
+
+桌面客户端无需账户、服务器、中继或登录即可运行本地桌宠（桌宠与可选桌面浮窗、外部来源跟踪、本机聊天）。清洁安装默认将 Codex、Claude Code、Claude Cowork、OpenCode 四个来源预设全部保持禁用，系统通知默认关闭，需显式开启。从 **设置 → 桌宠** 与 **设置 → 外部来源** 进入。
+
+### 接入四个来源
+
+- **Codex / Claude Code**：预览并导出 Hook JSON，再在宿主配置中人工审阅、合并、安装。导出不会自动修改宿主配置。
+- **Claude Cowork**：导出 Cowork 插件 ZIP，在 Claude Desktop 中人工安装并启用。插件内含本机路径；Cowork 路由使用版本锁定的私有入口提示，不是稳定身份或授权契约。
+- **OpenCode**：导出 v1 或 v2 插件 ZIP，人工安装配置。插件通过 `--bridge emit` 上报；仅原生终态证据会完成轮次，idle 或断连不算完成。
+
+在 Happier 中停用来源只停止桌宠接收/显示该来源事件，不会卸载宿主中的 Hook 或插件，需在宿主侧正常移除或禁用。移动设备、helper/sidecar 可执行文件、主目录（`~/.happier` 或 `HAPPIER_HOME_DIR`）、来源根目录或已配置共享 inbox 后，需重新导出并安装。
+
+### 数据、迁移与限制
+
+- 数据位于 `~/.happier`（或 `HAPPIER_HOME_DIR`）：`external-sources/`（配置、会话状态、inbox、备份、迁移状态）、`local-chat/`（本机聊天消息与提供商配置）和 `pets/imports/`（托管宠物副本）。外部 Hook/插件只保存状态元数据；本机聊天会持久化消息文本。提供商自行负责执行、认证、权限与模型/账户配置；Happier 在用户显式发送前不会启动提供商 CLI 或调用模型。
+- 旧 SourcePet Desktop 数据（macOS `~/Library/Application Support/SourcePet Desktop`，Windows `%APPDATA%/SourcePet Desktop`，Linux `$XDG_CONFIG_HOME/SourcePet Desktop` 或 `~/.config/SourcePet Desktop`）仅作显式选择、先预览后导入的只读来源，原文件与素材保持不变。回退为仅撤回未再改动内容的三方回退：后续修改保留，冲突时原子拒绝且无部分写入；不保证旧版本程序能读取更新数据。
+- 停止跟踪或隐藏桌宠/窗口不会取消提供商任务；`completed` 仅表示本轮结束，不代表目标达成。验证基于隔离的合成/隐藏测试，尚未验证真实账户/模型/宿主、真实系统通知、Windows 真机、物理多显示器或发布产物。详见 [CLI 架构](docs/cli-architecture.md) 与 [P3 验证记录](docs/sourcepet-integration/p3-verification.md)。
+
 ## Happier 的工作原理
 
 ```

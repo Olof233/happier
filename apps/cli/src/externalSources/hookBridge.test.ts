@@ -99,3 +99,21 @@ test('Claude subagent hooks and wrong entrypoints do not become separate capsule
   })), 'claude-cowork', 'claude-desktop');
   await assert.rejects(() => readdir(path.join(root, 'inbox')));
 });
+
+test('provider turn ids become the hook run identity and separate turns stay distinct', async () => {
+  const root = await fixture();
+  const call = (event: string, turn?: string) => handleHook(root, 'codex', Buffer.from(JSON.stringify({
+    session_id: 'turn-session',
+    hook_event_name: event,
+    ...(turn ? { turn_id: turn } : {}),
+  })));
+  const started = await call('UserPromptSubmit', 'provider-turn-1');
+  const waiting = await call('PermissionRequest', 'provider-turn-1');
+  const stopped = await call('Stop', 'provider-turn-1');
+  const next = await call('UserPromptSubmit', 'provider-turn-2');
+  assert.equal(started?.runId, 'provider-turn-1');
+  assert.equal(waiting?.runId, 'provider-turn-1');
+  assert.equal(stopped?.runId, 'provider-turn-1');
+  assert.equal(next?.runId, 'provider-turn-2');
+  assert.notEqual(started?.runId, next?.runId);
+});

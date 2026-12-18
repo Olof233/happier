@@ -70,6 +70,7 @@ export function PetsOverviewSection(props: PetsOverviewSectionProps): React.Reac
                         testID="settings-pets-overview-preview-sprite"
                         frame={frame}
                         spritesheetSource={spritesheet.source ?? fallbackSpriteSource}
+                        atlasHeight={spritesheet.atlasHeight}
                         scale={OVERVIEW_PREVIEW_SCALE}
                     />
                 </View>

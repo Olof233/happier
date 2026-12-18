@@ -14,6 +14,9 @@ vi.mock('node:os', async (importOriginal) => {
 vi.mock('@/ui/logger', () => ({ logger: { infoFile: state.infoFile } }));
 
 import { withCodexNativeStartupLock } from './withCodexNativeStartupLock';
+import { withPlatformOverride } from '@/testkit/env/platformScope';
+
+const hostPlatform = process.platform;
 
 beforeEach(async () => {
   state.homedir = await mkdtemp(join(tmpdir(), 'happier-codex-startup-wait-'));
@@ -21,6 +24,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  expect(process.platform).toBe(hostPlatform);
   await rm(state.homedir, { recursive: true, force: true });
 });
 
@@ -32,6 +36,13 @@ describe('withCodexNativeStartupLock', () => {
   async function completeDatabase(root: string) {
     await mkdir(root, { recursive: true });
     await writeFile(join(root, 'state_5.sqlite'), 'SQLite format 3\0');
+  }
+
+  // Production warm-root marker logic is Linux-only. Simulate that target only for the
+  // marker-specific cases and restore the real host platform immediately afterwards.
+  const itLinuxMarker = process.platform === 'win32' ? it.skip : it;
+  async function withLinuxMarkerPlatform<T>(run: () => Promise<T>): Promise<T> {
+    return await withPlatformOverride('linux', run);
   }
 
   it('serializes fresh starts across both the same and different roots through readiness', async () => {
@@ -74,7 +85,7 @@ describe('withCodexNativeStartupLock', () => {
     expect(entered).toEqual([1, 2]);
   });
 
-  it('admits warm same-version starts together and excludes version-change starts', async () => {
+  itLinuxMarker('admits warm same-version starts together and excludes version-change starts', async () => withLinuxMarkerPlatform(async () => {
     const root = join(state.homedir, 'sqlite');
     await withCodexNativeStartupLock(10, async () => completeDatabase(root), undefined, startup(root));
     expect(await readFile(join(root, '.happier-codex-native-startup.version'), 'utf8')).toBe('0.162.1\n');
@@ -93,9 +104,9 @@ describe('withCodexNativeStartupLock', () => {
       await vi.waitFor(() => expect(state.infoFile).toHaveBeenCalledOnce());
       expect(entered).not.toContain(4);
     } finally { release(); await first; await second; }
-  });
+  }));
 
-  it('retains a Connected Account pin and never publishes failed readiness as warm', async () => {
+  itLinuxMarker('retains a Connected Account pin and never publishes failed readiness as warm', async () => withLinuxMarkerPlatform(async () => {
     const root = join(state.homedir, 'sqlite');
     const configuration = startup(root);
     await mkdir(configuration.processEnv.CODEX_HOME, { recursive: true });
@@ -108,9 +119,9 @@ describe('withCodexNativeStartupLock', () => {
       throw new Error('initialize failed');
     }, undefined, { ...configuration, configOverrides: ['model="kept"'] })).rejects.toThrow('initialize failed');
     await expect(readFile(join(root, '.happier-codex-native-startup.version'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-  });
+  }));
 
-  it('returns the initialized resource even if its warm marker cannot be published', async () => {
+  itLinuxMarker('returns the initialized resource even if its warm marker cannot be published', async () => withLinuxMarkerPlatform(async () => {
     const root = join(state.homedir, 'sqlite');
     const resource = { dispose: vi.fn() };
     await expect(withCodexNativeStartupLock(10, async () => {
@@ -120,15 +131,15 @@ describe('withCodexNativeStartupLock', () => {
     }, undefined, startup(root))).resolves.toBe(resource);
     expect(resource.dispose).not.toHaveBeenCalled();
     expect(state.infoFile).toHaveBeenCalledOnce();
-  });
+  }));
 
-  it.each([
+  itLinuxMarker.each([
     { name: 'disk authentication', file: 'auth.json', override: 'model="kept"' },
     { name: 'uninspected config', file: 'config.toml', override: 'model="kept"' },
     { name: 'cloud requirements', file: 'cloud-config-bundle-cache.json', override: 'model="kept"' },
     { name: 'explicit SQLite config', file: null, override: 'sqlite_home="native-choice"' },
     { name: 'explicit keyring config', file: null, override: 'cli_auth_credentials_store="keyring"' },
-  ])('keeps $name globally excluded and preserves native configuration', async ({ file, override }) => {
+  ])('keeps $name globally excluded and preserves native configuration', async ({ file, override }) => withLinuxMarkerPlatform(async () => {
     const configuration = startup(join(state.homedir, 'sqlite'));
     if (file) {
       await mkdir(configuration.processEnv.CODEX_HOME, { recursive: true });
@@ -146,9 +157,9 @@ describe('withCodexNativeStartupLock', () => {
     } finally { release(); await owner; await contender; }
     expect(initialize.mock.calls.map(([overrides]) => overrides)).toEqual([[override]]);
     await expect(readFile(join(configuration.processEnv.CODEX_SQLITE_HOME, '.happier-codex-native-startup.version'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-  });
+  }));
 
-  it('does not treat an empty state database as completed even with a matching marker', async () => {
+  itLinuxMarker('does not treat an empty state database as completed even with a matching marker', async () => withLinuxMarkerPlatform(async () => {
     const root = join(state.homedir, 'sqlite');
     await mkdir(root);
     await writeFile(join(root, 'state_5.sqlite'), '');
@@ -163,7 +174,7 @@ describe('withCodexNativeStartupLock', () => {
       await vi.waitFor(() => expect(state.infoFile).toHaveBeenCalledOnce());
       expect(entered).toHaveBeenCalledOnce();
     } finally { release(); await first; await second; }
-  });
+  }));
 
   it('logs one file diagnostic for a queued start and preserves the holder on cancellation', async () => {
     let releaseOwner = () => {};
@@ -200,4 +211,36 @@ describe('withCodexNativeStartupLock', () => {
     await expect(withCodexNativeStartupLock(10, async () => 'started')).resolves.toBe('started');
     expect(state.infoFile).toHaveBeenCalledOnce();
   });
+
+  it.runIf(process.platform !== 'linux')('does not write the Linux-only warm marker on the real non-Linux host and still starts, serializes, and releases cleanly', async () => {
+    const root = join(state.homedir, 'sqlite-host');
+    await completeDatabase(root);
+    const entered: number[] = [];
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const configuration = startup(root);
+    const first = withCodexNativeStartupLock(10, async (_overrides, store) => {
+      entered.push(1);
+      expect(store?.sqliteHome).toBe(root);
+      await held;
+      return 'first';
+    }, undefined, configuration);
+    await vi.waitFor(() => expect(entered).toEqual([1]));
+    const second = withCodexNativeStartupLock(10, async () => {
+      entered.push(2);
+      return 'second';
+    }, undefined, configuration);
+    try {
+      await vi.waitFor(() => expect(state.infoFile).toHaveBeenCalledOnce());
+      expect(entered).toEqual([1]);
+      await expect(readFile(join(root, '.happier-codex-native-startup.version'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      release();
+      await Promise.all([first, second]);
+    }
+    expect(entered).toEqual([1, 2]);
+    expect(await readFile(join(root, '.happier-codex-native-startup.version'), 'utf8').catch(() => null)).toBeNull();
+    await expect(readFile(join(state.homedir, '.happier-codex-native-startup.lock'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
 });

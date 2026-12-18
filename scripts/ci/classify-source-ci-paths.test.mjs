@@ -4,7 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import YAML from 'yaml';
+import { resolveLatestStableReleaseBaseline } from '../pipeline/release/compute-versioned-component-changes.mjs';
 
 import {
   findUnmatchedSourcePaths,
@@ -90,14 +92,18 @@ test('metadata child requires version-only materialization, a full exact baselin
   const oldIndex = process.env.GIT_INDEX_FILE;
   process.env.GIT_INDEX_FILE = join(root, 'contract-index');
   git('read-tree', sourceSha); git('add', '.github/workflows/release-channel.yml');
+  const retiredSha = git('commit-tree', git('write-tree'), '-p', sourceSha, '-m', 'retired workflow');
+  const controlBlob = git('rev-parse', retiredSha + ':.github/workflows/release-channel.yml');
+  git('read-tree', sourceSha);
+  git('update-index', '--add', '--cacheinfo', '100644,' + controlBlob + ',scripts/release/control.test.mjs');
   const controlSha = git('commit-tree', git('write-tree'), '-p', sourceSha, '-m', 'control fix');
-  const controlBlob = git('rev-parse', controlSha + ':.github/workflows/release-channel.yml');
   git('update-index', '--add', '--cacheinfo', '100644,' + controlBlob + ',runtime.mjs');
   const runtimeSha = git('commit-tree', git('write-tree'), '-p', sourceSha, '-m', 'control and runtime');
 
   if (oldIndex === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = oldIndex;
   const controlInput = { ...input, sourceSha: controlSha, sourceProfile: 'integrated' };
   assert.equal((await resolveControlOnlySourceContracts(controlInput)).source_contracts_preview, 'success');
+  assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceSha: retiredSha })).source_contracts_preview, '');
   assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceSha: runtimeSha })).source_contracts_preview, '', 'a control fix cannot conceal changed executable source');
   assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceProfile: 'stable' })).source_contracts_preview, '');
   assert.equal((await resolveControlOnlySourceContracts({ ...controlInput, sourceSha: 'f'.repeat(40) })).source_contracts_preview, '');
@@ -129,6 +135,30 @@ test('metadata child requires version-only materialization, a full exact baselin
   writeFileSync(join(root, 'apps/ui/package.json'), JSON.stringify({ version: '0.2.17' }));
   git('add', 'apps/ui/package.json'); git('commit', '-m', 'version');
   assert.equal((await resolveNotesOnlySourceCi({ ...input, sourceSha: git('rev-parse', 'HEAD') })).notesOnly, true);
+
+  // Use the planner checkout configuration against a real promisor remote.
+  // The old manifest must be fetched lazily for metadata-only classification.
+  const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
+  const checkout = workflow.jobs.ci_plan.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+  const partialCloneHead = git('rev-parse', 'HEAD');
+  const previousManifest = git('rev-parse', `${baseSha}:apps/ui/package.json`);
+  git('update-ref', 'refs/heads/main', baseSha);
+  git('tag', 'cli-v0.2.16', baseSha);
+  git('config', 'uploadpack.allowFilter', 'true');
+  git('config', 'uploadpack.allowReachableSHA1InWant', 'true');
+  const clone = join(root, 'ci-plan-clone');
+  git('clone', '--no-local',
+    ...(checkout.with.filter ? [`--filter=${checkout.with.filter}`] : []),
+    ...(checkout.with['fetch-depth'] ? [`--depth=${checkout.with['fetch-depth']}`] : []),
+    pathToFileURL(root).href, clone);
+  const cloneGit = (...args) => git('-C', clone, ...args);
+  assert.match(cloneGit('rev-list', '--objects', '--missing=print', 'HEAD'), new RegExp(`^\\?${previousManifest}$`, 'm'));
+  assert.equal(cloneGit('rev-parse', '--is-shallow-repository'), 'false');
+  assert.deepEqual(resolveLatestStableReleaseBaseline({ repositoryRoot: clone, head: partialCloneHead }), { sha: baseSha, tag: 'cli-v0.2.16' });
+  assert.equal(cloneGit('merge-base', 'origin/main', 'HEAD'), baseSha);
+  assert.deepEqual(cloneGit('log', '--format=%s', 'origin/main..HEAD').split('\n'), ['version', 'notes']);
+  assert.deepEqual(cloneGit('diff', '--name-only', 'origin/main...HEAD').split('\n'), ['apps/ui/CHANGELOG.md', 'apps/ui/package.json']);
+  assert.equal((await resolveNotesOnlySourceCi({ ...input, repoRoot: clone, sourceSha: partialCloneHead })).notesOnly, true);
 
   // Exercise the actual materializer and its complete write set, including Tauri.
   const bumpScript = fileURLToPath(new URL('../pipeline/release/bump-version.mjs', import.meta.url));

@@ -1586,6 +1586,27 @@ describe('persistence', () => {
             });
         });
 
+        it('roundtrips a desktop-local pet source without any account machine identity', () => {
+            saveLocalPetSourcesBySourceKey({
+                'managed:desktop-local': {
+                    kind: 'happierManagedLocal',
+                    sourceKey: 'managed:desktop-local',
+                    petId: 'blink',
+                    displayName: 'Desktop Blink',
+                    mediaType: 'image/webp',
+                    digest: 'sha256:managed',
+                    sizeBytes: 128,
+                    desktopLocal: true,
+                },
+            });
+            const loaded = loadLocalPetSourcesBySourceKey();
+            expect(loaded['managed:desktop-local']).toMatchObject({
+                kind: 'happierManagedLocal',
+                desktopLocal: true,
+            });
+            expect(loaded['managed:desktop-local']).not.toHaveProperty('daemonTarget');
+        });
+
         it('salvages valid pet sources and drops invalid unsafe persisted entries', () => {
             store.set('local-pet-sources-v1', JSON.stringify({
                 valid: {

@@ -17,7 +17,8 @@ export type LocalPetSourceMetadata = Readonly<{
     mediaType?: PetAssetMediaTypeV1;
     digest?: string;
     sizeBytes?: number;
-    daemonTarget: LocalPetDaemonTarget;
+    daemonTarget?: LocalPetDaemonTarget;
+    desktopLocal?: true;
 }>;
 
 type LocalPetSourceCandidate = DiscoveredPetPackageV1 | ImportedLocalPetPackageV1;
@@ -28,9 +29,11 @@ function readPetAssetMediaType(value: unknown): PetAssetMediaTypeV1 | undefined 
 
 export function createLocalPetSourceMetadata(
     pet: LocalPetSourceCandidate,
-    daemonTarget: LocalPetDaemonTarget,
+    daemonTarget: LocalPetDaemonTarget | null,
+    options: Readonly<{ desktopLocal?: boolean }> = {},
 ): LocalPetSourceMetadata | null {
     if (pet.kind !== 'detectedCodexHome' && pet.kind !== 'happierManagedLocal') return null;
+    if (!daemonTarget && options.desktopLocal !== true) return null;
     const mediaType = 'mediaType' in pet ? readPetAssetMediaType(pet.mediaType) : undefined;
 
     return {
@@ -41,6 +44,7 @@ export function createLocalPetSourceMetadata(
         mediaType,
         digest: pet.digest,
         sizeBytes: pet.sizeBytes,
-        daemonTarget,
+        ...(daemonTarget ? { daemonTarget } : {}),
+        ...(options.desktopLocal === true ? { desktopLocal: true as const } : {}),
     };
 }

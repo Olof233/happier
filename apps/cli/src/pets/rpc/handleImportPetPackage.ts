@@ -58,6 +58,9 @@ export async function handleImportPetPackage(
   raw: unknown,
   deps: ImportPetPackageDeps = {},
 ): Promise<DaemonPetImportResponseV1> {
+  if (deps.companionFeatureEnabled === false) {
+    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
+  }
   if (deps.rateLimiter?.tryConsume('importPackage') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet import is rate limited.' };
   }
@@ -66,10 +69,6 @@ export async function handleImportPetPackage(
   if (!parsed.success) {
     return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
   }
-  if (parsed.data.target === 'account' && deps.companionFeatureEnabled === false) {
-    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
-
   const packagePath = resolvePackagePath({
     sourceKey: parsed.data.sourceKey,
     discoveryCache: deps.discoveryCache,
@@ -118,6 +117,9 @@ export async function handleImportLocalPetPackage(
   raw: unknown,
   deps: ImportPetPackageDeps = {},
 ): Promise<DaemonPetImportLocalPackageResponseV1> {
+  if (deps.companionFeatureEnabled === false) {
+    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
+  }
   if (deps.rateLimiter?.tryConsume('importPackage') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet import is rate limited.' };
   }

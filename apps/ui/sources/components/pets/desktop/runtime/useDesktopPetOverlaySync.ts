@@ -5,6 +5,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { syncDesktopPetOverlayState } from '../bridge/desktopPetOverlayBridge';
 import type { DesktopPetOverlayPolicy } from '../policy/resolveDesktopPetOverlayPolicy';
+import type { DesktopPetOverlaySelectedPetPayload } from '../bridge/desktopPetOverlayBridge';
 import type { PetCompanionActivityModel } from '@/components/pets/activity';
 
 export type DesktopPetOverlaySyncWindow = Readonly<{
@@ -19,6 +20,8 @@ export type DesktopPetOverlaySyncInput = Readonly<{
     nativeMouseTrackingEnabled: boolean;
     activity: PetCompanionActivityModel;
     policy: DesktopPetOverlayPolicy;
+    desktopLocalPet?: DesktopPetOverlaySelectedPetPayload | null;
+    desktopPetWidthPx?: number;
 }>;
 
 export function useDesktopPetOverlaySync(input: DesktopPetOverlaySyncInput): void {
@@ -33,6 +36,8 @@ export function useDesktopPetOverlaySync(input: DesktopPetOverlaySyncInput): voi
             window: input.window,
             nativeMouseTrackingEnabled: input.nativeMouseTrackingEnabled,
             activity: input.activity,
+            ...(input.desktopLocalPet !== undefined ? { desktopLocalPet: input.desktopLocalPet } : {}),
+            ...(input.desktopPetWidthPx !== undefined ? { desktopPetWidthPx: input.desktopPetWidthPx } : {}),
             policy: {
                 enabled: input.policy.enabled,
                 alwaysOnTop: input.policy.alwaysOnTop,
@@ -45,6 +50,8 @@ export function useDesktopPetOverlaySync(input: DesktopPetOverlaySyncInput): voi
     }, [
         input.expanded,
         input.activity,
+        input.desktopLocalPet,
+        input.desktopPetWidthPx,
         input.nativeMouseTrackingEnabled,
         input.policy.alwaysOnTop,
         input.policy.anchor,

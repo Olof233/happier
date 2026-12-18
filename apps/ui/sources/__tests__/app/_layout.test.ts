@@ -216,11 +216,14 @@ vi.mock('expo-router', async () => {
 
 vi.mock('@/auth/context/AuthContext', () => {
     const React = require('react');
+    const auth = () => {
+        React.useMemo(() => 0, [isAuthenticated]);
+        return { isAuthenticated };
+    };
     return {
-        useAuth: () => {
-            React.useMemo(() => 0, [isAuthenticated]);
-            return { isAuthenticated };
-        },
+        useAuth: auth,
+        useOptionalAuth: auth,
+        getCurrentAuth: auth,
     };
 });
 

@@ -10,36 +10,6 @@ import { RELEASE_VALIDATION_PROFILES } from '../pipeline/release-validation/regi
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
-test('rolling-only promotion jobs prepare artifact verifier dependencies before touching releases', async () => {
-  for (const [workflowFile, jobIds] of [
-    ['publish-hstack-binaries.yml', ['promote_existing']],
-    ['publish-server-runtime.yml', ['promote_existing', 'promote_existing_fresh_runner_retry']],
-    ['publish-ui-web.yml', ['promote_existing']],
-    ['build-tauri.yml', ['promote_stable_feed']],
-  ]) {
-    const raw = await readFile(join(repoRoot, '.github', 'workflows', workflowFile), 'utf8');
-    const workflow = YAML.parse(raw, { prettyErrors: true });
-    for (const jobId of jobIds) {
-      const steps = workflow.jobs[jobId]?.steps ?? [];
-      const corepackIndex = steps.findIndex((step) => step.uses === './.github/actions/enable-corepack-yarn');
-      const isolatedIndex = steps.findIndex((step) => step.uses === './.github/actions/install-signing-dependencies');
-      const installIndex = isolatedIndex >= 0 ? isolatedIndex : steps.findIndex((step) => step.uses === './.github/actions/install-yarn-dependencies');
-      const promoteIndex = steps.findIndex((step) => /Re-promote exact verified immutable release bytes|Recover rolling projection from immutable bytes|Promote verified immutable desktop release/.test(String(step.name ?? '')));
-      assert.ok(installIndex > 0 && installIndex < promoteIndex, `${workflowFile}:${jobId} must install verifier dependencies before promotion`);
-      if (isolatedIndex >= 0) {
-        const action = YAML.parse(await readFile(join(repoRoot, '.github/actions/install-signing-dependencies/action.yml'), 'utf8'));
-        const setup = action.runs.steps.findIndex((step) => step.uses === './.github/actions/enable-corepack-yarn');
-        const install = action.runs.steps.findIndex((step) => step.run === 'node scripts/pipeline/release/install-signing-dependencies.mjs');
-        assert.ok(setup >= 0 && setup < install, 'isolated installer must enable Yarn before installing verifier dependencies');
-      } else {
-        assert.ok(corepackIndex >= 0 && corepackIndex < installIndex, `${workflowFile}:${jobId} must enable Yarn before dependency installation`);
-        assert.deepEqual(new Set(String(steps[installIndex].env?.HAPPIER_INSTALL_SCOPE ?? '').split(',')), new Set(['protocol', 'agents', 'release-runtime', 'cli-common']));
-      }
-      assert.equal(steps[installIndex].env?.GH_TOKEN, undefined);
-    }
-  }
-});
-
 test('release-verify resolves one public profile with explicit suite refinements', async () => {
   const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-verify.yml'), 'utf8');
   const workflow = YAML.parse(raw, { prettyErrors: true });
@@ -49,7 +19,7 @@ test('release-verify resolves one public profile with explicit suite refinements
     RELEASE_VALIDATION_PROFILES.filter(({ normalRelease }) => normalRelease).map(({ id }) => id),
     'dispatch accepts each admitted normal release profile, including hotfix',
   );
-  assert.equal(workflow.on.workflow_call.inputs.validation_profile.default, '');
+  assert.equal(workflow.on.workflow_call, undefined);
   assert.ok(workflow.jobs.resolve_validation_profile, 'one resolver must own automatic suite selection');
   assert.match(String(workflow.jobs.resolve_validation_profile.steps?.at(-1)?.run ?? ''), /resolve-validation-plan\.mjs/);
   assert.ok(workflow.jobs.verify.needs.includes('resolve_validation_profile'));
@@ -62,7 +32,6 @@ test('release-verify resolves one public profile with explicit suite refinements
   );
 
   assert.equal(workflow.on.workflow_dispatch.inputs.run_cli_update_continuity, undefined);
-  assert.equal(workflow.on.workflow_call.inputs.run_cli_update_continuity, undefined);
   assert.ok(workflow.on.workflow_dispatch.inputs.include_validation_suites);
   assert.ok(workflow.on.workflow_dispatch.inputs.waive_validation_suites);
 
@@ -98,7 +67,7 @@ test('release-verify resolves one public profile with explicit suite refinements
   assert.match(resolver.run, /--risk-cli-upgrade/);
   assert.match(resolver.run, /--risk-session-continuity/);
   assert.match(resolver.run, /--risk-relay-upgrade/);
-  // desktop-setup gates the desktop build in build-tauri.yml; release verification never runs it.
+  // desktop:validate owns desktop-setup; release verification never runs it.
   assert.equal(workflow.jobs.verify.with.run_desktop_setup, undefined);
 
   assert.equal(
@@ -195,10 +164,9 @@ test('release candidate verification runs trusted workflow control bytes under t
   assert.doesNotMatch(String(artifactVerification.run ?? ''), /\$\{\{\s*inputs\./);
 });
 
-test('grouped and independent candidate verifiers install trusted control dependencies before artifact checks', async () => {
+test('the candidate verifier installs trusted control dependencies before artifact checks', async () => {
   for (const [workflowFile, jobName] of [
     ['release-verify.yml', 'verify_candidate'],
-    ['verify-release-resume-candidates.yml', 'verify'],
   ]) {
     const workflow = YAML.parse(
       await readFile(join(repoRoot, '.github', 'workflows', workflowFile), 'utf8'),
@@ -225,24 +193,6 @@ test('grouped and independent candidate verifiers install trusted control depend
     assert.equal(steps[installIndex].env?.GITHUB_TOKEN, undefined);
   }
 });
-
-test('release-verify proves a deployed server loaded the exact candidate revision', async () => {
-  const raw = await readFile(join(repoRoot, '.github', 'workflows', 'release-verify.yml'), 'utf8');
-  const workflow = YAML.parse(raw, { prettyErrors: true });
-  assert.equal(workflow.on.workflow_call.inputs.server_api_version_url.type, 'string');
-  assert.equal(workflow.on.workflow_call.inputs.verify_deploy_server.type, 'boolean');
-
-  const step = workflow.jobs.verify_candidate.steps.find(
-    (candidate) => candidate.name === 'Verify loaded server API revision',
-  );
-  assert.ok(step);
-  assert.equal(step.if, '${{ inputs.verify_deploy_server }}');
-  assert.equal(step.env.SERVER_API_VERSION_URL, '${{ inputs.server_api_version_url }}');
-  assert.equal(step.env.CANDIDATE_SOURCE_SHA, '${{ inputs.candidate_source_sha }}');
-  assert.match(step.run, /test -n "\$SERVER_API_VERSION_URL"/);
-  assert.match(step.run, /verify-loaded-release-revision\.mjs/);
-});
-
 
 test('release verification skips an empty suite call and rejects unexpected skips or failures', async () => {
   const { evaluate } = await import('./releaseConditionsTestkit.mjs');

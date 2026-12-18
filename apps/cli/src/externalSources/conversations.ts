@@ -19,8 +19,11 @@ function selectConversations(
  return sessions.filter(session=>{
   if(!enabled.has(session.sourceId)||(Object.hasOwn(archives,session.id)&&archives[session.id]))return false;
   const connection=Object.hasOwn(connections,session.sourceId)?connections[session.sourceId]:undefined;
-  const kind=presentation(session,monitoring,nowSec,connection).kind;
-  return kind==='started'||kind==='resumed'||(includeCompleted&&kind==='completed')||(includeWaiting&&needsAttention(session,monitoring,nowSec,connection));
+  const view=presentation(session,monitoring,nowSec,connection);
+  const kind=view.kind;
+  const terminal=kind==='completed'||kind==='failed'||kind==='cancelled';
+  return kind==='started'||kind==='resumed'||(includeCompleted&&terminal)
+   ||(includeWaiting&&((kind==='unconfirmed'&&view.reason==='unavailable')||needsAttention(session,monitoring,nowSec,connection)));
  }).sort((a,b)=>b.updatedAt-a.updatedAt);
 }
 
@@ -36,8 +39,16 @@ export function capsuleConversations(
  sources:SourceConfig[],sessions:SessionState[],monitoring:MonitoringSettings,nowSec:number,
  connections:Record<string,SourceConnection>={},archives:Record<string,boolean>={},experience:ExperienceSettings=defaultExperience(),
 ):SessionState[]{
- const waiting=(session:SessionState)=>needsAttention(session,monitoring,nowSec,Object.hasOwn(connections,session.sourceId)?connections[session.sourceId]:undefined)?0:1;
+ const waiting=(session:SessionState)=>{
+  const connection=Object.hasOwn(connections,session.sourceId)?connections[session.sourceId]:undefined;
+  const view=presentation(session,monitoring,nowSec,connection);
+  return needsAttention(session,monitoring,nowSec,connection)||(view.kind==='unconfirmed'&&view.reason==='unavailable')?0:1;
+ };
  return selectConversations(sources,sessions,monitoring,nowSec,connections,archives,true,true)
-  .filter(session=>session.kind!=='completed'||isConversationUnread(session,experience,monitoring,nowSec,connections[session.sourceId]))
+  .filter(session=>{
+   const view=presentation(session,monitoring,nowSec,connections[session.sourceId]).kind;
+   return (view!=='completed'&&view!=='failed'&&view!=='cancelled')
+    || isConversationUnread(session,experience,monitoring,nowSec,connections[session.sourceId]);
+  })
   .sort((a,b)=>waiting(a)-waiting(b));
 }

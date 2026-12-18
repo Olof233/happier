@@ -71,7 +71,7 @@ describe('registerMachineRpcHandlers pets', () => {
     expect(rpcHandlerManager.hasHandler(PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET)).toBe(true);
   });
 
-  it('denies daemon pet RPC handlers when the active server disables pets.companion', async () => {
+  it('denies all remote pet operations when the active server disables pets.companion', async () => {
     const rpcHandlerManager = createRpcHandlerManager({
       scopePrefix: '',
       encryptionKey: new Uint8Array(32),
@@ -106,12 +106,24 @@ describe('registerMachineRpcHandlers pets', () => {
     );
 
     try {
-      await expect(
-        rpcHandlerManager.invokeLocal(PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES, {}),
-      ).resolves.toMatchObject({
-        ok: false,
-        errorCode: 'feature_disabled',
-      });
+      for (const [method, payload] of [
+        [PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES, {}],
+        [PET_DAEMON_RPC_METHODS.VALIDATE_PACKAGE, { packagePath: '/synthetic/pet' }],
+        [PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE, { sourceKey: `pet:${'0'.repeat(32)}` }],
+        [PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE, { sourceKey: `pet:${'0'.repeat(32)}` }],
+        [PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET, { sourceKey: `pet:${'0'.repeat(32)}` }],
+        [PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE, {
+          sourceKey: `pet:${'0'.repeat(32)}`,
+          petsSyncEnabled: true,
+        }],
+      ] as const) {
+        await expect(
+          rpcHandlerManager.invokeLocal(method, payload),
+        ).resolves.toMatchObject({
+          ok: false,
+          errorCode: 'feature_disabled',
+        });
+      }
     } finally {
       globalThis.fetch = previousFetch;
     }

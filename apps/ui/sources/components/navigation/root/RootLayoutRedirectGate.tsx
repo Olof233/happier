@@ -2,6 +2,7 @@ import { Redirect, useSegments } from 'expo-router';
 import * as React from 'react';
 import { useAuth } from '@/auth/context/AuthContext';
 import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 /**
  * Gates the app shell behind the unauthenticated redirect check.
@@ -18,7 +19,9 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
     const segments = useSegments();
 
     // Avoid rendering protected screens for a frame during redirect.
-    if (!isAuthenticated && !isPublicRouteForUnauthenticated(segments)) {
+    if (!isAuthenticated && !isPublicRouteForUnauthenticated(segments, {
+        desktopLocalMode: isDesktopLocalMode(),
+    })) {
         return <Redirect href="/" />;
     }
 

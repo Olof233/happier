@@ -8,12 +8,13 @@
 import { resolveServerProfileApiUrl } from '@/server/serverProfileApiUrl';
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join, isAbsolute, resolve as resolvePath } from 'node:path'
+import { join } from 'node:path'
 import { deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId'
 import { isLocalishServerUrl } from '@/server/serverUrlClassification'
 import { readCliProcessArgs } from '@/cli/parseArgs'
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv'
-import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath'
+import { resolveCliHappyHomeDir } from '@/utils/path/resolveCliHappyHomeDir'
+import { isSourcePetLocalProcessMode } from '@/utils/sourcepet/sourcepetLocalProcessMode'
 import {
   resolveManagedCliReleaseChannelSync,
 } from '@happier-dev/cli-common/firstPartyRuntime'
@@ -96,85 +97,7 @@ export function isDaemonProcessArgv(args: readonly string[]): boolean {
   return args[1] === 'start' || args[1] === 'start-sync'
 }
 
-export function resolveCliHappyHomeDir(env: NodeJS.ProcessEnv): string {
-  const override = typeof env.HAPPIER_HOME_DIR === 'string' ? env.HAPPIER_HOME_DIR.trim() : ''
-  if (!override) {
-    const sudoInvokerHomeDir = resolveSudoInvokerHomeDir(env)
-    const baseHomeDir = sudoInvokerHomeDir ?? expandHomeDirPath('~', env)
-    return join(baseHomeDir, '.happier')
-  }
-  const expandedOverride = expandHomeDirPath(override, env)
-  if (process.platform !== 'win32' && isWindowsShapedAbsolutePath(expandedOverride)) {
-    throw new Error(`Windows-shaped HAPPIER_HOME_DIR overrides are not supported on ${process.platform}`)
-  }
-  return isAbsolute(expandedOverride) ? expandedOverride : resolvePath(expandedOverride)
-}
-
-function isWindowsShapedAbsolutePath(pathLike: string): boolean {
-  const value = String(pathLike ?? '').trim()
-  if (!value) return false
-  if (/^[a-zA-Z]:[\\/]/.test(value)) return true
-  if (value.startsWith('\\\\?\\')) return true
-  if (value.startsWith('\\\\')) return true
-  return false
-}
-
-function resolveSudoInvokerHomeDir(env: NodeJS.ProcessEnv): string | null {
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null
-  if (uid !== 0) return null
-  const sudoUser = typeof env.SUDO_USER === 'string' ? env.SUDO_USER.trim() : ''
-  const sudoUidRaw = typeof env.SUDO_UID === 'string' ? env.SUDO_UID.trim() : ''
-  const sudoUid = sudoUidRaw ? Number.parseInt(sudoUidRaw, 10) : NaN
-  if (!sudoUser && !Number.isFinite(sudoUid)) return null
-
-  const parsePasswdHomeDir = (passwdDatabase: string, username?: string, uid?: number): string | null => {
-    for (const line of String(passwdDatabase ?? '').split(/\r?\n/u)) {
-      if (!line) continue
-      const parts = line.split(':')
-      if (parts.length < 7) continue
-      const [name, _pw, uidText, _gid, _gecos, homeDir] = parts
-      const parsedUid = Number.parseInt(uidText, 10)
-      const matchesUser = username && name === username
-      const matchesUid = uid != null && Number.isFinite(parsedUid) && parsedUid === uid
-      if (!matchesUser && !matchesUid) continue
-      const candidate = String(homeDir ?? '').trim()
-      return candidate.startsWith('/') ? candidate : null
-    }
-    return null
-  }
-
-  if (process.platform === 'linux') {
-    try {
-      const candidateKey = sudoUser || (Number.isFinite(sudoUid) ? String(sudoUid) : '')
-      if (candidateKey) {
-        const result = spawnSync('getent', ['passwd', candidateKey], {
-          stdio: ['ignore', 'pipe', 'pipe'],
-          encoding: 'utf8',
-          env: process.env,
-        });
-        if ((result.status ?? 1) === 0) {
-          const homeDir = parsePasswdHomeDir(String(result.stdout ?? ''), sudoUser || undefined, Number.isFinite(sudoUid) ? sudoUid : undefined);
-          if (homeDir) return homeDir
-        }
-      }
-    } catch {
-      // Fall back to /etc/passwd below.
-    }
-  }
-
-  try {
-    const homeDir = parsePasswdHomeDir(
-      String(readFileSync('/etc/passwd', 'utf8')),
-      sudoUser || undefined,
-      Number.isFinite(sudoUid) ? sudoUid : undefined,
-    )
-    if (homeDir) return homeDir
-  } catch {
-    // Ignore.
-  }
-
-  return null
-}
+export { resolveCliHappyHomeDir } from '@/utils/path/resolveCliHappyHomeDir'
 
 class Configuration {
   public readonly serverUrl: string
@@ -368,14 +291,19 @@ class Configuration {
   public readonly clientEncryptionRequirement: ClientEncryptionRequirement
 
   constructor() {
+    const localSourcePetHelper = isSourcePetLocalProcessMode()
     // Check if we're running as daemon based on process args
     const { args } = parseRuntimeContextPrefixArgs(readCliProcessArgs())
-    this.isDaemonProcess = isDaemonProcessArgv(args)
-    normalizeDaemonProcessInheritedEnv({
-      env: process.env,
-      isDaemonProcess: this.isDaemonProcess,
-    })
-    this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv, packageVersion: packageJson.version }).ringId
+    this.isDaemonProcess = localSourcePetHelper ? false : isDaemonProcessArgv(args)
+    if (!localSourcePetHelper) {
+      normalizeDaemonProcessInheritedEnv({
+        env: process.env,
+        isDaemonProcess: this.isDaemonProcess,
+      })
+    }
+    this.publicReleaseRing = localSourcePetHelper
+      ? 'stable'
+      : resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv, packageVersion: packageJson.version }).ringId
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
     this.happyHomeDir = resolveCliHappyHomeDir(process.env)
@@ -396,16 +324,25 @@ class Configuration {
     const daemonLifecycleScopeId = isServerIdFilesystemSafe(daemonLifecycleScopeIdRaw)
       ? daemonLifecycleScopeIdRaw
       : null;
-    const persisted = readActiveServerFromSettingsFile(this.settingsFile);
-    const resolved = resolveServerSelection({
-      envServerUrl: envServerUrl || null,
-      envLocalServerUrl: envLocalServerUrl || null,
-      envPublicServerUrl: envPublicServerUrl || null,
-      envWebappUrl: envWebappUrl || null,
-      envActiveServerId,
-      persisted,
-      serversDir: this.serversDir,
-    });
+    // The dedicated local SourcePet helper has no relay account lifecycle: never read old
+    // settings/server credentials or derive an account-scoped server directory.
+    const persisted = localSourcePetHelper ? null : readActiveServerFromSettingsFile(this.settingsFile);
+    const resolved = localSourcePetHelper
+      ? {
+        activeServerId: 'local',
+        serverUrl: 'http://127.0.0.1:0',
+        apiServerUrl: 'http://127.0.0.1:0',
+        webappUrl: 'http://127.0.0.1:0',
+      }
+      : resolveServerSelection({
+        envServerUrl: envServerUrl || null,
+        envLocalServerUrl: envLocalServerUrl || null,
+        envPublicServerUrl: envPublicServerUrl || null,
+        envWebappUrl: envWebappUrl || null,
+        envActiveServerId,
+        persisted,
+        serversDir: this.serversDir,
+      });
 
     this.serverUrl = resolved.serverUrl
     this.apiServerUrl = resolved.apiServerUrl
@@ -1011,60 +948,62 @@ class Configuration {
 
     // Variant configuration is handled by caller/UX; configuration must not write to stdout/stderr.
 
-    if (!existsSync(this.happyHomeDir)) {
-      mkdirSync(this.happyHomeDir, { recursive: true })
-    }
-    if (process.platform !== 'win32') {
-      try {
-        chmodSync(this.happyHomeDir, 0o700)
-      } catch {
-        // best-effort
+    if (!localSourcePetHelper) {
+      if (!existsSync(this.happyHomeDir)) {
+        mkdirSync(this.happyHomeDir, { recursive: true })
       }
-    }
-
-    // Ensure directories exist
-    if (!existsSync(this.logsDir)) {
-      mkdirSync(this.logsDir, { recursive: true })
-    }
-    if (!existsSync(this.serversDir)) {
-      mkdirSync(this.serversDir, { recursive: true })
-    }
-    if (!existsSync(this.activeServerDir)) {
-      mkdirSync(this.activeServerDir, { recursive: true })
-    }
-    if (process.platform !== 'win32') {
-      try {
-        chmodSync(this.logsDir, 0o700)
-      } catch {
-        // best-effort
-      }
-      try {
-        chmodSync(this.serversDir, 0o700)
-      } catch {
-        // best-effort
-      }
-      try {
-        chmodSync(this.activeServerDir, 0o700)
-      } catch {
-        // best-effort
-      }
-    }
-
-    // Best-effort tightening for existing sensitive files (covers upgrades from older versions).
-    if (process.platform !== 'win32') {
-      const maybeSensitiveFiles = [
-        this.settingsFile,
-        this.legacyPrivateKeyFile,
-        this.privateKeyFile,
-        this.installationIdentityFile,
-        this.daemonStateFile,
-        this.daemonLockFile,
-      ]
-      for (const file of maybeSensitiveFiles) {
+      if (process.platform !== 'win32') {
         try {
-          if (existsSync(file)) chmodSync(file, 0o600)
+          chmodSync(this.happyHomeDir, 0o700)
         } catch {
           // best-effort
+        }
+      }
+
+      // Ensure directories exist
+      if (!existsSync(this.logsDir)) {
+        mkdirSync(this.logsDir, { recursive: true })
+      }
+      if (!existsSync(this.serversDir)) {
+        mkdirSync(this.serversDir, { recursive: true })
+      }
+      if (!existsSync(this.activeServerDir)) {
+        mkdirSync(this.activeServerDir, { recursive: true })
+      }
+      if (process.platform !== 'win32') {
+        try {
+          chmodSync(this.logsDir, 0o700)
+        } catch {
+          // best-effort
+        }
+        try {
+          chmodSync(this.serversDir, 0o700)
+        } catch {
+          // best-effort
+        }
+        try {
+          chmodSync(this.activeServerDir, 0o700)
+        } catch {
+          // best-effort
+        }
+      }
+
+      // Best-effort tightening for existing sensitive files (covers upgrades from older versions).
+      if (process.platform !== 'win32') {
+        const maybeSensitiveFiles = [
+          this.settingsFile,
+          this.legacyPrivateKeyFile,
+          this.privateKeyFile,
+          this.installationIdentityFile,
+          this.daemonStateFile,
+          this.daemonLockFile,
+        ]
+        for (const file of maybeSensitiveFiles) {
+          try {
+            if (existsSync(file)) chmodSync(file, 0o600)
+          } catch {
+            // best-effort
+          }
         }
       }
     }
@@ -1303,7 +1242,9 @@ function resolveServerSelection(params: Readonly<{
 
 // Apply once, before home/server selection and any configuration filesystem access.
 // Reloads honor later explicit selections rather than replaying the startup context.
-applyRuntimeContextPrefixEnv(readCliProcessArgs(), process.env)
+if (!isSourcePetLocalProcessMode()) {
+  applyRuntimeContextPrefixEnv(readCliProcessArgs(), process.env)
+}
 export let configuration: Configuration = new Configuration()
 
 export function reloadConfiguration(): void {

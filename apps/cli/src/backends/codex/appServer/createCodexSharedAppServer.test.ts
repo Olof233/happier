@@ -7,12 +7,15 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createCodexSharedAppServer } from './createCodexSharedAppServer';
 import { buildCodexAppServerConfigOverrides } from './buildCodexAppServerConfigOverrides';
 import { createCodexAppServerProcessEnv } from './testkit/fakeCodexAppServer';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
+import { withPlatformOverride } from '@/testkit/env/platformScope';
+
+const hostPlatform = process.platform;
 
 // Keep fallback-lock admission independent from real native starts on this host.
 const osBoundary = vi.hoisted(() => ({ home: '' }));
@@ -32,6 +35,8 @@ vi.mock('ps-list', async (importOriginal) => {
 });
 
 describe('createCodexSharedAppServer', () => {
+  afterEach(() => { expect(process.platform).toBe(hostPlatform); });
+
   it.skipIf(process.platform === 'win32').each([
     ['serializes native startup through the first real initialize handshake for a shared home', false, false, false, false, false],
     ['leaves an ordinary SQLite environment override in place and records the shared-server version', false, false, false, true, false],
@@ -40,6 +45,7 @@ describe('createCodexSharedAppServer', () => {
     ['keeps failed native startup exclusive through process shutdown', false, true, false, false, false],
     ['preserves live native initialization failure alongside failed process cleanup', false, true, true, false, false],
   ] as const)('%s', async (_name, longCallerTemp, firstInitializeFails, cleanupListingDenied, knownRoot, authConfigFallback) => {
+    const runCase = async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-codex-shared-native-startup-'));
     if (longCallerTemp) {
       const callerTemp = join(directory, 'caller-temporary-directory-with-a-long-native-unix-socket-prefix');
@@ -151,6 +157,51 @@ describe('createCodexSharedAppServer', () => {
       if (longCallerTemp) vi.unstubAllEnvs();
       await Promise.all(clients.map(client => client.dispose()));
       await Promise.all(servers.map(server => server.dispose()));
+      await rm(directory, { recursive: true, force: true });
+    }
+    };
+    if (knownRoot && !authConfigFallback) {
+      await withPlatformOverride('linux', runCase);
+      return;
+    }
+    await runCase();
+  });
+
+  it.runIf(process.platform !== 'linux' && process.platform !== 'win32')('does not write the Linux-only warm marker on macOS while starting shared clients and exiting cleanly', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-codex-shared-host-platform-'));
+    const sqliteHome = join(directory, 'sqlite-shared');
+    try {
+      const child = Object.assign(new EventEmitter(), { pid: 43, stderr: new EventEmitter() });
+      const spawnProcess = vi.fn(() => child as never);
+      const createClient = vi.fn(async () => ({ dispose: vi.fn() }));
+      const terminateProcess = vi.fn(async () => undefined);
+      const removeRuntimeDirectory = vi.fn(async () => undefined);
+      const server = await createCodexSharedAppServer({
+        directory,
+        processEnv: createCodexAppServerProcessEnv(join(directory, 'fake-shared-server.mjs'), {
+          CODEX_HOME: join(directory, 'shared-home'),
+          CODEX_SQLITE_HOME: sqliteHome,
+        }),
+        dependencies: {
+          createRuntimeDirectory: async () => join(directory, 'runtime'),
+          resolveInvocation: async ({ args }) => ({ command: '/usr/bin/codex', args }),
+          spawnProcess,
+          waitForSocket: async () => undefined,
+          createClient: createClient as never,
+          terminateProcess,
+          removeRuntimeDirectory,
+        },
+      });
+      try {
+        await server.createClient();
+        expect(createClient).toHaveBeenCalledTimes(1);
+      } finally {
+        await server.dispose();
+      }
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
+      expect(terminateProcess).toHaveBeenCalledWith(child);
+      expect(() => readFileSync(join(sqliteHome, '.happier-codex-native-startup.version'), 'utf8')).toThrow();
+    } finally {
       await rm(directory, { recursive: true, force: true });
     }
   });

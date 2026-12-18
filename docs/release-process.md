@@ -7,85 +7,116 @@ Releases flow from development to stable:
 - `main` is the stable/production release branch.
 - `deploy/**` branches are managed by automation for deployments (do not push to these manually).
 
-Source-suite reuse is additive metadata in the existing CI lane summary: the successful suite must match the exact source SHA, validation profile, and embedded policy. Shared source validation consumes that proof and runs each missing selected policy once before publishers consume its result. A standalone publisher without admitted proof runs its source contracts even when `--run-contracts=false`. `HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT=success` is the trusted same-host/reusable-workflow admission result, not a cryptographic proof token; only controlled callers project the validator’s result, and manual dispatch exposes no proof override. Local candidate batches pass the result to later products only after the first immutable publisher succeeds for that same fixed source and channel. Source Binary Smoke currently proves preview policy only; production and missing/mismatched evidence retain Binary Smoke. Signed candidate checks, artifact verification, and publication approvals remain required.
+## One runner on two hosts
 
-Development control-only reuse is decided by the existing source-CI classifier.
-When the immediate parent's canonical successful push CI carries an actual
-release-contract suite attestation for the selected profile and policy, a child
-changing only `.github/workflows/release-channel.yml` or flat
-`scripts/release/*.test.mjs` files may reuse the unchanged pipeline tests.
-Shared source validation reruns all release contract tests and the pipeline
-workflow dependency-install contract before reporting success for that policy.
-Other workflows, runtime source, manifests, dependencies, notes/version changes,
-missing Git history, and missing or expired evidence retain the full suite.
-This does not waive child CI or reuse Binary Smoke. Prior release runs' inline
-jobs have no matching suite attestation and are not accepted as proof.
-Candidate resume still requires verified immutable candidates; start a fresh
-release operation when there are none. No maintainer-tool change is required.
+`scripts/pipeline/run.mjs release` admits the operation, runs the single release
+graph in `scripts/pipeline/release/release-graph.mjs`, and checkpoints its
+observations to `release-status.json`.
+
+| Host | Entry | Execution |
+| --- | --- | --- |
+| Maintainer Mac | `hmaint release run --repo <checkout> --packet <packet> --run local` | Runs eligible builds, signing, publication and promotion on the Mac. Dispatches the other placements to GitHub. |
+| GitHub Actions | Approved `hmaint` dispatch, manual Dev dispatch or the `release.yml` schedule | One coordinator runs the same graph with `--run hosted`. Each node-mode run receives its exact source, CI evidence, operation, node selection and artifact bindings. |
+
+The local control checkout must be clean and match the admitted, pushed control
+SHA. Build and install phases receive allowlisted environment variables. The
+Mac obtains signing and publishing secrets from its existing Keychain bundle and
+uses its installed Developer ID. Trusted signing dependencies install separately
+from candidate dependencies.
+
+Windows, Linux ARM64 PTY, npm, Docker, protected infrastructure deploys and
+production native builds requiring a store baseline stay on GitHub. Deployment
+credentials stay in their protected environments. The GitHub coordinator links
+the hosted runs from the checkpoint. A node-mode job in `release-shared`
+admits the request and runs it on the same runner. Secret-free build jobs and
+the npm reusable workflow receive admission from a separate job. Node results
+are uploaded under the hosted run ID.
 
 ## Release-only source checks
 
-Known hotfix availability glitch: a hung admission snapshot install holds the
-release concurrency group until cancelled (or the hosted job deadline expires).
-Cancel the hung workflow run and redispatch the release to recover.
+The coordinator verifies the exact source's canonical `tests.yml` push run and
+lane summary before signing or publication. When nightly finds pending push CI
+for dev HEAD, it binds that commit and run and starts eligible unsigned builds
+while CI finishes. Ordinary dev push CI can reuse unaffected lanes from the
+nearest first-parent dev ancestor whose canonical run executed those lanes successfully.
+`ci-lane-summary` records the baseline SHA and run ID and distinguishes executed
+lanes from direct inheritance. Dev release admission verifies the ancestor's
+evidence and the complete Git range. If evidence is unavailable, re-run **all
+jobs** on the exact-SHA push run for full ordinary coverage.
 
-The `hotfix` profile uses this same planner and hosted release workflow for a
-stable release. Prepare it through `hmaint` with `--release-profile hotfix`
-and `--hotfix-base-ref <last-stable-component-tag>`. The target analyzer checks
-that immutable tag against the canonical latest stable baseline, derives the
-union of affected products and validation seams, and admits additional explicit
-products or UI artifact modes without removing required scope. Desktop-only
-changes select desktop artifacts without web or OTA publication. On 0.3, the
-existing component owner also selects public SDKs, plugins, and Runner artifacts;
-this stable profile does not select the standalone alpha channel. Supply
-`--source-sha <prepared-candidate-sha>` for the source built from stable plus the
-chosen fixes. The existing promotion owner publishes that exact candidate;
-unreleased development changes are not selected implicitly. The candidate must
-contain the canonical CI trigger and production evidence producer. A prepared
-`hotfix/**` push can supply that exact-SHA evidence. The hotfix leaves `dev`/`v0.3`
-untouched; integrate fixes or version notes there separately when needed, without
-repeating fixes already present. Prepared intent is replayed unchanged; if hosted
-analysis requires more artifacts, `HOTFIX_SCOPE_CHANGED` requires preparation
-again.
+An abandoned selected job leaves the attestation incomplete. The release
+coordinator awaiting a release node or pending exact-source CI can rerun one
+job on the first attempt when GitHub confirms that no hosted runner was
+acquired and no steps ran. For CI, the summary runs again as a dependent
+of that job and the coordinator verifies the resulting attestation. When
+there is no waiting coordinator, check the job annotations and rerun the
+affected job on the same push run after capacity recovers.
 
-Hotfix push-CI lane selection diffs against the canonical latest stable release
-source, preserving all unreleased hotfix work even after fixes merge into dev.
+Ordinary dev pushes run selected packaged CLI checks on Linux and Windows.
+The release graph executes the signed Darwin archives before publication,
+including x64 via Rosetta. CLI-only hotfix CI also runs the x64 archive on
+an Intel Mac. Dev source CI runs the unsigned iOS simulator compile when
+iOS or shared native inputs change. The release device build and macOS
+installer smoke cover different paths.
 
-Hotfix source admission requires successful canonical CI for the exact source
-SHA and applicable source policy. Every `hotfix/**` push produces stable
-production release-contracts proof; admission refuses missing contracts rather
-than rerunning them. Other push lanes follow the affected-path classifier.
-Required MySQL, platform-service, and trust-root suites run once in source
-validation when that exact CI run has no matching proof. Artifact signature/hash
-checks and selected distributed binary smoke checks still run. Native store and APK work starts after source
-admission and candidate preparation alongside web/OTA publication, and final
-release status waits for each requested artifact.
+Successful dev push jobs seed the shared Yarn downloads on Linux and the
+native download caches for the platforms they compile. Release jobs
+restore those caches before running their own installs or builds.
 
-Mobile selection uses each platform's latest successful production native-build
-source, verified through the existing source-bound release-status and job owner.
-The fingerprint owner installs independent source snapshots and compares actual
-production fingerprints and fixed runtimes. Equal native inputs and runtime select
-OTA; changed native inputs require a runtime bump and a store build, and a runtime
-bump also requires a store build. Missing retained evidence or required historical
-source tooling refuses with `HOTFIX_NATIVE_BASELINE_UNAVAILABLE`; restore the
-readable source-bound build evidence or tooling before preparing again. A
-`ui-mobile-v*` APK tag does not prove a store build. Per-diff native runtime CI
-remains required and does not substitute for the last completed build baseline.
+Preview, production and hotfix admission require fresh ordinary lane evidence.
+Release notes and version materialization runs full ordinary CI unless the
+existing metadata-child check proves a fully tested base and the child passes
+versioned build smoke. Hotfix CI still selects against the stable tag and runs
+its required release contracts.
 
-Development CI selects Windows schtasks self-host E2E, native packaged CLI builds
-and runtime smoke for every published target (including Linux ARM64), and local
-Android/iOS native compilation when their owning source paths change. The existing
-`tests.yml` workflow also selects all three checks nightly. Selection belongs to
-`resolve-source-validation-plan.mjs`, consumed by `ci_plan`; selected failures or
-skips fail the CI verdict. Explicit reusable release-verification inputs retain
-their existing scope.
+Source-suite reuse requires a successful attestation for the exact SHA, profile
+and embedded policy. When required evidence is missing, the Mac and GitHub
+coordinators dispatch the applicable checks through `release-source-validation.yml`
+and log its run URL at dispatch. Unsigned builds can run while those checks are
+pending. Signing, publication, rolling promotion, deploys and the issue snapshot
+wait for successful validation. A failed gate lets started builds settle and
+fails the operation with the validation cause.
 
-The mobile checks compile Android Debug and an unsigned iOS simulator app through
-the canonical preview profile and native patch hooks; signing, store credentials,
-and distribution checks remain with release automation. Scheduled checks use the
-line's development branch (`dev` for 0.2, `v0.3` for 0.3). GitHub runs schedules
-only when the workflow is present on the repository's default branch, so landing
-these edits on another branch alone does not activate its nightly schedule.
+A hotfix or a dev release pinned to an explicit SHA and CI run can start unsigned
+builds while that canonical run is queued or in progress. The coordinator
+verifies the completed run and its exact-source lane summary, then dispatches
+any required checks that CI did not cover. Hotfix source contracts must come
+from canonical CI. Stable promotion from dev still requires completed successful
+CI at admission. Nightly selection still waits for an in-flight dev run before
+choosing the exact source. Missing or already-failed CI is refused at admission.
+
+GitHub can supply missing selected MySQL, cross-platform service and trust-root
+proof. Candidate verification still selects the applicable distributed smoke,
+upgrade and integrity checks.
+
+Prepare a stable hotfix with `--release-profile hotfix`,
+`--hotfix-base-ref <last-stable-component-tag>` and
+`--source-sha <prepared-candidate-sha>`. Use a candidate built from stable and
+the chosen fixes. Canonical CI on that exact `hotfix/**` push can certify the
+candidate. The analyzer compares it against the immutable stable baseline,
+identifies affected products and validates the UI and store scope. If it reports
+`HOTFIX_SCOPE_CHANGED`, prepare the revised scope and obtain approval for it.
+The hotfix promotes the approved source to `main` and leaves `dev` alone.
+
+A hotfix branched from a stable tag runs that tag's `tests.yml`. Until the
+first stable release cut after `ab97c017900`, bring over the dev hotfix
+`run_release_contracts` predicate (the workflow hunk in `978e372c39b`) and its
+matching contract-test change (`dc0a12962c4`) from
+`hotfix/rel-dryrun-cli-1215` before pushing the hotfix.
+
+On GitHub, a separate read-only hotfix analysis job compares the candidate
+and native baselines before the coordinator starts the graph. That job has no
+release environment and receives only the read-only workflow token. The
+coordinator uses its result for the approved source SHA and base tag. If the
+comparison fails, inspect the analysis job and use **Re-run failed jobs** after
+correcting the cause. A hotfix cancelled during that job has dispatched nothing
+and has no checkpoint to resume, so start a new attempt instead of resuming it.
+
+Native scope compares production fingerprints and runtimes with each platform's
+latest proven store-build source. Equal native inputs and runtime allow OTA.
+A runtime change requires a store build, and changed native inputs require a
+runtime bump. If the baseline is unavailable, restore the readable source-bound
+evidence or tooling before preparing again.
 
 ## Contributing flow (recommended)
 
@@ -100,47 +131,25 @@ Notes:
 
 ## Development releases
 
-The dev cron runs the top-level `release.yml`; `nightly-dev.yml` no longer
-executes releases. GitHub activates schedules only from the default branch.
-`release.yml` admits scheduled events as dev only, then uses
-`release-channel-plan.yml` and `release-channel.yml` for planning and execution.
-Standard manual releases remain private-conductor (`hmaint`) operations. Manual
-dev requests use `release.yml` on the trusted `dev` ref with `channel=dev` and
-only the existing release actor admission. They need no confirmation, operation,
-or release-notes fields. Production fields, deployment selections, policy overrides,
-and non-default validation profiles are refused for dev. Retired preview stays inactive.
+The cron in `release.yml` and manual `channel=dev` dispatches both run the
+GitHub coordinator on trusted `dev` control. For manual Dev you can supply
+`source_ref=<exact-dev-SHA>` and `ci_run_id=<canonical-push-run>`. Standard
+release inputs and overrides are reserved for the approved release path.
 
-For a fresh manual dev request, omit `source_ref` and `ci_run_id` to select the
-newest certified dev ancestor, or supply an exact 40-character `source_ref` SHA
-and its canonical successful dev push `ci_run_id`. `resume_run_id` reuses verified
-candidates from a terminal dev run through the canonical resume resolver, including
-historical nightly origins and new scheduled or manual `release.yml` dev origins.
-The resumed source wins over moving branch HEAD; an explicitly supplied source
-must match it. Supply the original source CI run ID if it is no longer in the
-recent canonical CI history. Manual dev uses the same fixed product and side-effect
-policy as scheduled dev; it cannot select production, deploy, promote branches,
-submit to production stores, or publish latest tags.
+The schedule selects the newest completed successful canonical dev push CI
+whose source is on dev. That source may be an ancestor of current HEAD. A run
+with no certified source waits, and the schedule reports when the certified
+source is already current. Dev admission on both hosts refuses to resume or
+publish an older source that would rewind a rolling tag. A manual request can
+repair the current publication.
 
-A schedule selects the newest completed successful canonical `tests.yml` push
-run on `dev`, and requires its source SHA to be an ancestor of current dev HEAD.
-It can publish that certified ancestor while newer changes await CI; it never
-substitutes uncertified HEAD. Shared source validation checks the selected exact
-SHA with the existing nightly source policy (`stable`), while signed-candidate
-verification uses `integrated`. These profiles serve different evidence stages.
-
-If no eligible CI exists, the run reports waiting and starts no publication. If
-the required rolling tags already identify the certified source, the schedule
-reports no-op when HEAD is that source, or waiting when HEAD has newer uncertified
-changes. Missing or older rolling publications can be repaired from the certified
-source; the scheduler refuses a non-forward rolling-tag move.
-
-Unsigned candidates may prepare alongside source validation. Signing and
-publication still require successful source proof, and each product promotes
-only after its own applicable verification. A failed sibling remains visible in
-the channel status without blocking an independently verified product. Scheduled
-dev retains its dev binaries, mobile/desktop distribution, npm `dev` and Docker
-publication; it does not promote release/deploy branches, select production
-stores, or mark component candidates GitHub Latest.
+From the Mac, use
+`node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>`.
+The hosted Dev source gate uses the existing stable source policy and candidate
+verification uses `integrated`. Dev retains binary, mobile, desktop and Docker
+distribution. When the npm dispatch is accepted, the coordinator can finish
+with `npm pending <url>`. Dev does not change `main`, production deploy refs,
+production store publications or GitHub Latest.
 
 ## Release flow (maintainers)
 
@@ -192,7 +201,7 @@ Waivers are deliberately narrow and recorded in the terminal release status:
 
 | Approval | May bypass | Never bypasses |
 | --- | --- | --- |
-| `waive_ci` with a reason, for releases without CLI | exact-SHA source CI plus source-only MySQL and platform-service checks | trust-root checks, candidate identity, signing, artifact verification, binary smoke, or publication authorization |
+| `waive_ci` with a reason, for stable releases that omit CLI, run on GitHub | exact-SHA source CI plus source-only MySQL and platform-service checks | trust-root checks, candidate identity, signing, artifact verification, binary smoke, or publication authorization |
 | `waive_validation_suites` with a reason | selected risk-based suites such as installer, continuity, or Docker compatibility checks | `artifact-verify` and `binary-smoke` |
 | guarded branch reset | fast-forward-only branch topology | release admission, candidate verification, or publication checks |
 | Qualified V4 activation approval | only the separately named irreversible activation | ordinary release approval or any other validation |
@@ -209,14 +218,10 @@ Broader installer, platform, provider, mobile, and historical-version checks
 remain risk-selected deep certification. No suite name emits a general
 compatibility verdict.
 
-The root `release_preflight` runner admits repository, workflow ref,
-workflow-control SHA, actor and exact source once. Scheduled dev and approved
-standard releases then consume the same channel planning and execution owners.
-The channel's `plan` runner
-resolves resume evidence, plans the candidate, projects its release notes,
-admits shared validation evidence and computes deploy intent. Reusable
-descendants inherit the admitted root's GitHub-owned caller identity; direct
-dispatches retain their own ref and actor admission.
+The GitHub coordinator binds workflow control and actor before running shared
+admission. Local stable admission binds the approved `hmaint` intent. Both
+paths pass the exact source, product and deploy facts to the graph, which owns
+selection and ordering.
 
 The contract is public so callers can select and verify the right evidence;
 the operating procedure is private. Resolve it for an absolute checkout with:
@@ -275,7 +280,7 @@ If the launcher, configured `mac-host`, Mac wrapper, or synchronized target Git 
 cannot be proved, fail closed; do not translate paths by inspection or fall back
 to a VM-local conductor.
 
-For preview/production, the public `happier.release-dispatch-plan.v3` dry-run
+For standard production releases, the public `happier.release-dispatch-plan.v3` dry-run
 response includes
 `hostedDispatch`: the repository, workflow, control ref, and complete string
 inputs for the approved source/control SHAs, operation/attempt, modes, profile,
@@ -350,7 +355,7 @@ automatic folder-only scope inference.
 
 | Fix scope | Existing release inputs | Retained work |
 | --- | --- | --- |
-| UI web and compatible OTA | `deploy_targets=ui`, `ui_expo_action=ota`, `ui_desktop_mode=none` | UI web and matching-runtime OTA; excluded CLI/server, desktop and stores keep their versions/assets |
+| UI web and compatible OTA | `deploy_targets=ui`, `ui_expo_action=ota`, `desktop_mode=none` | UI web and matching-runtime OTA; excluded CLI/server, desktop and stores keep their versions/assets |
 | CLI | `deploy_targets=cli` | CLI npm, signed platform binaries and selected dev-box image; excluded UI/server/stack stay unchanged |
 | Server | `deploy_targets=server` (add `server_runner` when publishing the runner package) | Selected server runtime/deployment and relay image; runner npm only when selected |
 
@@ -373,8 +378,8 @@ build jobs have read-only repository contents permission. APK asset pruning
 preserves other platform baselines.
 An unchanged native build returns a successful skip result: OTA can still publish,
 APK signing and TestFlight reconciliation have no new artifact to process.
-Issue snapshots run alongside candidate preparation; issue advancement still
-waits for the snapshot and verified promotion.
+Issue snapshots can run alongside remaining candidate preparation after source
+validation passes. Issue advancement waits for the snapshot and verified promotion.
 
 Development OTA compatibility uses `scripts/pipeline/expo/project-fingerprint.mjs`
 for both native pipeline builds and credential-free OTA preparation. It runs the
@@ -406,28 +411,6 @@ The bump comparison excludes files sourced only from the app-config require grap
 directories, autolinking, external native assets and build inputs. Runtime hashes
 used for OTA and native builds keep their existing normalization unchanged.
 
-### Early preparation (release-control follow-up)
-
-Exact-source credential-free OTA exports and unsigned Tauri desktop builds can
-start once their source/product admission is satisfied, alongside unrelated
-software builds. The existing workflows expose preparation and consumption
-phases and reuse their existing named artifacts within the same workflow run.
-Consumers validate source, environment and version metadata before using those
-bytes. Signing/notarization, updater signatures, checksums and publication retain
-their existing admission and verification boundaries. Credential-bearing native
-iOS/Android build/submission jobs remain behind those boundaries. This is a
-preparation scheduling change, not a measured release-time guarantee, and is
-available only after the follow-up workflow controls are integrated.
-
-`node scripts/pipeline/run.mjs release --release-profile integrated` is the
-normal preview path; preview and dev default to `integrated`, while production
-defaults to `stable`. `stable` remains a normal dispatch only after its
-additional manual evidence is complete. `deep` is deliberately rejected by the
-normal dispatcher.
-
-The profile contract describes self-hosted independent upgrade evidence; it
-does not require a fleet wait, global cutover, or synchronized deployment.
-
 ### Preparing a pinned candidate (release-control follow-up)
 
 The follow-up conductor implementation accepts
@@ -457,216 +440,86 @@ Candidates outside canonical dev ancestry fail closed. The active channel
 workflow snapshots the eligible source/dev and historical preview queues for
 the selected candidate.
 
-### Active release flow: dev → stable
+### Active release flow from dev to stable
 
-Preview is retired in the canonical release-ring catalog. New release plans, dispatches, and publishers omit or refuse it; combined preview/production publication is unavailable while retired. The alpha channel on 0.3 is unchanged.
+Prepare and release through `hmaint`. Choose the Mac runner with `--run local`
+when its signing and build prerequisites are available, or use the existing
+hosted dispatch. Each product starts as soon as its graph inputs are ready.
+The coordinator snapshots eligible issues before publication and audits the
+promoted rolling references against the approved source. Each verified product
+can become usable while another product or npm is still running.
 
-Prepare and approve the exact development candidate through the existing private conductor, then publish production with `confirm=release dev to main` (or its existing guarded reset form). On 0.3 that historical phrase selects `v0.3`; on 0.2 it selects `dev`. The source review, selected validation, publication approvals, and post-publication verification still apply. Stable completion advances proven source/dev and historical preview issue snapshots directly to `stage:stable`.
-
-npm `next` stays frozen at its last preview version; do not repoint it to `dev`. Use the managed dev installer for current dev builds. Starting with the next stable publication, Docker `:preview` follows the stable publisher as an additional tag on the same image, without a second build. Other preview artifacts and hosted deploy branches remain frozen.
-
-The sections below preserve the previous preview topology and recovery context. Their preview publication instructions are inactive while the catalog marks preview retired; they are not an exception to release admission. A final notice-bearing preview release or pinned mobile OTA requires a separate release-owner decision because ordinary retirement admission refuses preview. Local source changes do not establish that either has shipped.
-
-### Historical preview release (dev → preview)
-
-When you want to publish/deploy a new preview build:
-
-1. Run **RELEASE — Publish (preview + production)** with:
-   - `environment=preview`
-   - `confirm=release dev to preview`
-2. The workflow runs the configured checks against already materialized release-note/version source.
-3. Deploy/publish steps use that exact admitted SHA, then the workflow promotes `dev` → `preview` only after every selected product has succeeded.
-4. After post-promotion verification, the workflow advances its pre-promotion snapshots of open `stage:source` and `stage:dev` issues to `stage:preview`.
-
-### Historical production release (preview → main)
-
-When you want to ship what’s currently in `preview` to production:
-
-1. Run **RELEASE — Publish (preview + production)** with:
-   - `environment=production`
-   - `confirm=release preview to main`
-2. The workflow deploys/publishes from the exact admitted preview SHA, then promotes `preview` → `main` only after every selected product has succeeded (fast-forward by default; guarded reset is available).
-3. After post-promotion verification, the workflow advances its pre-promotion snapshot of `stage:preview` issues to `stage:stable`.
-
-Notes:
-
-- Urgent path (avoid preview): `confirm=release dev to main` (or `reset main from dev`). Because that candidate comes from `dev`, it advances proven snapshotted source/dev and historical preview corrections to stable. Unproven corrections remain queued.
-
-### Historical combined preview and production release (dev → both)
-
-Preview publication and the `preview-and-production` target are retired. New
-plans and dispatches reject both targets; `release.yml` no longer includes
-preview planning, preparation, promotion, or combined issue bookkeeping.
-Use the active dev → stable flow above for new releases. Production may still
-promote an explicitly approved historical preview source.
-
-Historical workflow and artifact identities remain recognized by the canonical
-resume resolver; retaining them does not restore preview publication or combined
-dispatch. The active channel workflow owns issue snapshots and advancement,
-including historical preview corrections proven present in a stable candidate.
+Stable and hotfix completion wait for successful npm publication when npm is
+selected, all required artifact publications and deploys, and the rolling
+audit. Then `main` can move, the exact immutable releases can be marked GitHub
+Latest, and issue availability can advance. GitHub has one repository-wide
+Latest pointer. Ordinary stable releases sync from `main` back to `dev` when
+enabled. Hotfix leaves that step out.
 
 ### Release status and recovery
 
-New scheduled and manual dev runs write `happier-release-status-dev`. Combined historical
-operations use `happier-release-status-preview` and
-`happier-release-status-production`; existing single-channel standard operations
-retain `happier-release-status`. The canonical
-`scripts/pipeline/release/resolve-release-resume.mjs` owns origin, channel, source
-and artifact admission. It recognizes historical `nightly-dev.yml` origins and
-their unscoped status/artifact names explicitly; that compatibility does not
-restore the old workflow or permit arbitrary origins.
+Resume an operation on the host that started it, either the release Mac or GitHub Actions.
 
-Use GitHub's failed-job rerun when workflow control is unchanged. For a standard
-operation whose control changes, resume its prior run through `hmaint`; each
-channel reads its own terminal status artifact and reuses only verified work for
-that channel. The conductor commands below apply to standard operations, not a
-manual dev release. For dev recovery after a control correction, dispatch
-`release.yml` on `dev` with `channel=dev` and `resume_run_id=<terminal-dev-run-id>`.
-This uses the same canonical resume resolver, actor guard and fixed dev policy;
-no dev confirmation or operation ID is required.
+Local operations write `~/.happier/release-operations/<operation-id>/release-status.json`.
+GitHub uploads the same checkpoint as `cli-release-operation-<channel>` and
+lists the linked placement runs in the coordinator summary. The checkpoint
+records the selected nodes, completed results, and accepted hosted run IDs.
+The coordinator also publishes the v1 verdict for `hmaint` as
+`happier-release-status` for production and `happier-release-status-dev` for
+dev. The public artifact carries the whole operation's verdict and a bounded
+set of surface results. A nightly is triggered by the schedule or by
+dispatching `release.yml` on `dev` with `channel=dev` and no `source_ref`,
+`ci_run_id`, or `resume_run_id`. A nightly that finds the release already current
+writes only its public verdict. Resume reads the checkpoint when available.
 
-Successful native flows remain reusable when the candidate source differs from
-the origin run's workflow-control SHA. Candidate-bound status must match the
-authorized source and operation, and the exact origin run's channel-specific
-native jobs and required build steps must have succeeded. A control correction
-alone does not invalidate that evidence or require rebuilding and resubmitting.
+- On the same Mac, use `release --run local --resume <operation-id>` with
+  the original request bindings. Use `--nodes` to target nodes in a saved operation.
+  To pick up a control fix, check out the corrected dev commit first. The source stays the same.
+- On GitHub with unchanged workflow control, rerun failed jobs. The coordinator
+  can reuse its checkpoint even when the previous attempt was cancelled.
+- For a control correction, use `hmaint release resume` with the original
+  operation and the terminal origin run ID. For Dev, dispatch `release.yml`
+  on `dev` with `channel=dev` and `resume_run_id=<origin-run-id>`. Supply the
+  original CI run ID when it cannot be inferred. The source must still match.
+- Historical hosted runs use their existing status artifact and job evidence
+  through the canonical resume resolver. An origin without reusable evidence
+  requires a fresh attempt.
 
-Desktop recovery prefers that channel's unexpired finalized updater artifacts,
-bound to the exact origin run and SHA-256 archive digest. Restoring them does not
-rebuild, re-sign, or re-notarize their payloads. Missing finalized platforms use
-admitted unsigned candidates where available, otherwise build normally. The
-trusted recovery control still prepares the publication envelope, verifies all
-updater signatures, and runs the applicable desktop-setup gate before production
-publication. Full release callers forward the canonical resolver's admitted
-artifact maps and original run number. Historical nightly artifact names are
-translated only by the canonical resume resolver, not by a second release path.
-For dev recovery, dispatch `release.yml` on `dev` with `channel=dev` and
-`resume_run_id=<terminal-dev-run-id>` (optionally its `ci_run_id`). Standard
-recovery continues through `hmaint` as described below.
+Resume re-verifies exact-source CI and source checks before starting unfinished
+trusted nodes. It can reattach to a recorded hosted run while it is active and
+reuse its verified result after success. If the hosted run has already ended
+without success, the unfinished node runs under the resumed attempt's control.
+Resume also reuses verified immutable candidates, completed deploys and completed
+native submissions. Source, signing inputs or candidate bytes that change require
+a new approved release.
 
-When only desktop publication remains, an authorized maintainer can dispatch
-`build-tauri.yml` from corrected `dev` control with `source_ref` set to the exact
-approved candidate, `resume_run_id` set to its terminal original run, and
-`release_notes_id` set to the approved notes. For a release origin, also set
-`resume_workflow=release.yml` or `release-preview-and-production.yml` and
-`resume_operation_id` to the exact conductor operation. `environment` selects
-the channel's status and artifacts; the canonical resolver still verifies the
-operation, source, run, and archive digests. `candidate_cli_version` can pin the
-immutable CLI used by the production setup gate. All available finalized
-platforms skip builds, signing, and notarization. This desktop-only recovery
-does not run mobile flows or change the failed parent operation's status.
-
-For the same-source origin, the canonical resume resolver can also retain accepted
-OTA, native iOS/Android, and APK flows from exact channel-scoped successful jobs
-and their decisive successful steps. The original Expo action remains unchanged;
-only satisfied flows are skipped, and a partial native recovery builds only the
-missing platform. Missing, failed, skipped, or ambiguous evidence does not mark a
-flow complete. This admission is not proof of public App Store or Play availability.
-
-For a same-SHA transient failure, retain successful jobs and rerun only the
-failed jobs and their dependents:
-
-```bash
-gh run rerun <run-id> --repo happier-dev/happier --failed
-```
-
-For a standard release's control/test-only correction, wait until the origin run is terminal and
-then resume the existing conductor operation. Prefer the completed origin with
-the richest individually verified candidate and downstream evidence; the most
-recent run can be a worse origin when it failed during admission before
-re-verifying candidates.
-
-```bash
-hmaint release resume \
-  --repo <absolute-checkout> \
-  --operation-id <operation-id> \
-  --origin-run-id <completed-origin-run-id> \
-  --confirm "resume <operation-id> from run <completed-origin-run-id>" \
-  --json
-```
-
-Resume is valid only when source, package/build inputs, signing inputs, and
-immutable candidate bytes are unchanged. A candidate-reachable change requires
-a new prepared release. Never dispatch the privileged release workflow
-directly as a substitute for the conductor.
-
-Issue availability uses `stage:source` → `stage:dev` → `stage:stable`, as documented in `docs/issue-triage.md`. `stage:preview` remains recognized as historical evidence. Stable releases snapshot source/dev and historical preview queues, then use the existing candidate ancestry proof before advancement. Retirement alone never moves a label. Failed channels, dry runs, and standalone surface retries establish no new availability. Reconciliation re-reads each issue and preserves unrelated labels; it never comments or closes issues.
-
-Deploy branches typically include `deploy/<env>/ui`, `deploy/<env>/server`, `deploy/<env>/website`, and `deploy/<env>/docs` (depending on what changed and which options you select).
-
-Release/deploy-ref promotion requests both Contents and Workflows write permission from
-the release app: moving a branch to a source commit can change `.github/workflows`
-even when the deployed component itself is unchanged. Asset-only publishing
-tokens retain their narrower scope.
-
-`website` and `docs` are independent release targets. Either may be selected
-without the other, and each has its own change decision, deploy job, status
-surface, and recovery evidence. Their publication remains independent within
-the selected active channel.
-
-Each immutable product consumes its own artifact and applicable upgrade
-verification before promoting its rolling release. A failed sibling does not
-hold a verified product's promotion or an unrelated deployment. Products that
-consume CLI or server artifacts still wait for those inputs, and required
-platforms remain a single product's verification cohort. The channel summary
-retains every selected failure or pending result; one published product does
-not make the selected release complete. Resume reuses completed products
-through the existing resolver. Issue availability advances only after the
-whole required channel outcome is verified.
-Selected web deployment also waits for its own candidate's signature and source
-identity verification before promoting the UI deploy branch.
-
-Channel branches move last: a failed selected publication or deployment prevents
-`main`/`preview` promotion without rolling back successful sibling products.
-Immutable and rolling component releases explicitly suppress GitHub Latest during
-publication. After production channel promotion, the workflow marks the selected
-immutable component candidates Latest; GitHub has one repository-wide Latest pointer. Preview
-prereleases remain ineligible. Terminal status records channel and Latest failures
-separately while preserving each product's published, pending, or failed outcome.
-These workflow changes apply to the next release dispatch; they do not alter
-already-published releases.
-A configured Homebrew tap is a selected CLI distribution: it waits for the CLI
-verifier and rolling publication, contributes its own status, and must finish
-before the channel branch moves. An unconfigured tap remains unselected.
-
-A verified resume origin with no built immutable candidates restarts builds under
-the same prepared operation, with one message from the resume resolver. Origins
-with candidates continue reusing those candidates.
-
-Linux Tauri jobs acquire prerequisites through
-`.github/actions/install-tauri-linux-dependencies`. Bundled WebKit downloads the
-exact content-addressed SDK release asset and verifies its SHA-256 before
-extraction, installation and the existing ABI/runtime validation. There is no
-cache fallback or source compilation in a release finalizer. System runtime and
-packaging dependencies remain installed on every job.
-
-Before the first release using this path, enable GitHub release immutability for
-the repository and explicitly run `build-webkit-sdk.yml` on its approved control
-ref. That separate workflow builds and validates Ubuntu 22.04 x86_64 once per
-recipe (builder workflow, dependency action, source build script and runtime
-validator), uploads the archive and checksum to a draft, then publishes it. An
-existing version is never overwritten. Run it again only when those inputs
-change; a missing asset fails visibly and requires publishing that exact SDK.
-GitHub's [immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
-lock published assets and tags. Enabling this repository setting and publishing
-the initial SDK are operator prerequisites, not actions performed by source CI.
+Issue availability follows `stage:source` → `stage:dev` → `stage:stable`.
+Historical `stage:preview` remains recognized. Snapshots identify eligible
+issues through correction references in the exact source ancestry.
+Snapshot and label failures appear in the operation status and publication
+continues. Label advancement needs a successful snapshot. Dev advances
+issues only when its admitted source is the dev head. Reconciliation preserves
+unrelated labels and never comments or closes issues.
 
 ### Release scheduling and dependency caches
 
-Standard desktop finalization may overlap candidate verification;
-desktop publication and rolling promotion wait for both. The dev iOS build runs
-as its own `BUILD — UI Mobile` run, started once the candidates verify. It
-reports its own result and does not hold the dev release or delay the next one.
-Dev desktop delivery is optional: unavailable or failed desktop candidates remain
-visible as not delivered with a recovery hint, while required publications and
-post-promotion verification still determine release success. Desktop runs
-separately after CLI verification, using the admitted source SHA and CLI version. Dispatch is reported as pending delivery, never as publication.
-Rerun the separate BUILD — Desktop workflow after a runner shortage, or resume
-the exact-source release. Other channels retain their desktop rules.
-Unsigned candidate preparation may overlap source validation; signing,
-candidate verification and publication retain their source-validation gates.
-Docker publication consumes verified immutable candidates independently of their
-rolling channel promotions.
+The dev iOS build and submit run in a separate release graph through the
+hosted iOS and shared Linux placements. The coordinator records the child run
+URL and releases the dev channel without waiting for iOS. The TestFlight
+follow-up uses the original IPA build number and app version.
+
+Dev desktop delivery is optional. Its graph surfaces show failures and identify
+the affected runs. The coordinator waits for desktop phases that started, and
+a desktop failure leaves required dev publications eligible for verification.
+Resume the exact operation to recover unfinished desktop nodes.
+
+Unsigned desktop candidates can build while exact-source validation runs.
+Signing and publication use the verified source and the same candidate version.
+
+Hosted server and UI images build from verified immutable candidates. Public
+Docker publication waits for CLI rolling promotion when the release selects
+CLI. When the release also deploys the server, the hosted server image finishes
+first so the two publishers write shared registry tags in order.
 
 Dependency caches retain Yarn package downloads, keyed by runner OS, `yarn.lock`
 and Yarn configuration. Workspace version bumps do not invalidate this cache;
@@ -697,7 +550,7 @@ changed-seam planning and `release-validate` runs selected evidence. GitHub YAML
 supplies triggers, permissions, runners, credentials, OIDC, matrices, and job
 wiring.
 
-On the 0.3 development line, CLI releases run the same graph from an
+CLI, HStack, server runtime, and UI web releases run the same graph from an
 owner-controlled Mac or the GitHub coordinator. From a clean, pushed control
 checkout with the release Keychain bundle and Developer ID identity installed,
 run:
@@ -706,23 +559,72 @@ run:
 node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>
 ```
 
-Local production and hotfix execution takes a CLI-only hmaint-approved intent.
+To build the Android APK on the release Mac, export `JAVA_HOME` for JDK 17
+and `ANDROID_HOME` or `ANDROID_SDK_ROOT` for the installed Android SDK and NDK
+in the release process environment. The build uses the release Keychain
+bundle's `EXPO_TOKEN`, the existing EAS signing credentials, and the operator's
+`gh` login for fingerprint reads. If either
+toolchain setting is missing, the runner dispatches the APK build to GitHub.
+An APK build already dispatched before a resume stays on its original runner.
+
+Local production and hotfix execution takes a hmaint-approved intent.
+A release started on the Mac can publish Docker images and the
+configured Homebrew formula through GitHub nodes. Server and UI web deployments
+dispatch the protected deploy workflow with the image digests issued by the
+Docker node. Selected website and docs deployments dispatch their respective
+promotion workflows on GitHub, where the Cloudflare credentials live. Dev
+releases publish development artifacts without deploying. A dev Docker failure
+appears in release status and leaves rolling verification eligible on either
+host. Each deploy runs independently, so a server rollout refusal leaves a
+selected UI deployment eligible to proceed. A CI-waived stable release runs on
+GitHub, where source validation supplies the release contract
+evidence the waiver does not cover. When source validation is needed, the
+coordinator looks for a successful or active release-bot run on the trusted
+control branch with the same source SHA, source branch, profile and check
+inputs. The release log links the run it uses.
+When the release needs source binary smoke and exact CI did not run it, one
+shared source-validation run starts alongside candidate builds. CLI and server
+promotion still require both source smoke and verification of their own signed
+candidate. Other candidate suites keep their product-specific requirements.
+Hotfix releases require exact-SHA CI.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
 the npm run URL when publication continues after the CLI is usable. Stable
 branch promotion, GitHub Latest, and stable issue labels wait for npm.
+
+For a local dev release, `--deploy-targets ui` includes web, mobile and desktop
+when no UI phase options are supplied. To release only web, add
+`--ui-expo-action none --desktop-mode none`. Web release builds pass a private
+source-map archive to the trusted publisher for Sentry. The public web archive
+contains the bundles with their debug IDs. OTA release exports also generate
+source maps. Failed Sentry uploads emit a warning and publication can proceed.
+For a local dev OTA-only release, use
+`--deploy-targets ui --ui-expo-action ota --desktop-mode none`. For desktop-only
+publication, use `--deploy-targets ui --ui-expo-action none --desktop-mode build_and_publish`.
+Local OTA and desktop operations can use an approved hotfix intent with web
+publication excluded. The release graph publishes shared release-notes assets
+for production UI releases. Run production native builds through the hosted
+coordinator so its checkpoint records successful build and submission for
+hotfix baseline selection.
 
 Resume a local dev release with `release --resume <operation>`. To resume specific nodes,
 pass their IDs from the operation status, for example `--nodes npm:publish`. The runner
 also completes their unfinished prerequisites and keeps the remaining nodes in the checkpoint.
 The operation checkpoint is saved at
 `~/.happier/release-operations/<operation>/release-status.json`.
-It records hosted runs by ID so resume can reattach, and a published immutable
+It records hosted runs by ID so resume can find their outcome, and a published immutable
 candidate is verified before it is reused. For a hosted release, the coordinator
-reads the CLI operation checkpoint from the original release run.
+reads the graph operation checkpoint from the original release run. If that
+run recorded only a failed source admission, retrying the same bound operation
+starts a fresh attempt. Hosted dry runs keep the build checkpoint and job summary
+without publishing a maintainer release verdict.
 
-Server, HStack, UI, Docker, Homebrew, and deployment continue through the
-existing hosted channel workflows during the transition.
+The release graph passes verified product versions to Docker and Homebrew.
+The release coordinator verifies promoted rolling tags and release targets
+with its read-only GitHub token. The graph uses that result for main promotion,
+issue updates and release status.
+CLI and HStack share one Windows launcher build, also used for their npm packages.
+The npm node publishes the selected CLI, Stack, and server-runner packages through GitHub OIDC.
 
 Immutable candidate verification reads metadata and asset IDs through the shared
 transfer helper, with three attempts by default for transport or parse failures.
@@ -730,9 +632,10 @@ HTTP 403 and 404 fail immediately. Retries replace partial asset files and retai
 the existing before/after release snapshot and source identity checks.
 
 A successful `npm publish` completes tarball publication without registry/CDN
-readback. Resume still checks existing-version integrity and repairs a stale
-dist-tag when authorized. A failed publish still checks whether its exact tarball
-landed before reporting failure.
+readback. On resume, an existing tarball must match both the expected integrity
+and dist-tag. Trusted publishing authorization applies to publication, so a
+mismatched dist-tag requires operator action. A failed publish still checks
+whether its exact tarball landed before reporting failure.
 
 When a hosted run fails, use native failed-job rerun if workflow code and
 candidate bytes are unchanged. If workflow control changed, resume the failed
@@ -771,21 +674,24 @@ required by release policy.
 npm [validates the calling workflow identity](https://docs.npmjs.com/trusted-publishers/)
 for an OIDC publication through a reusable workflow. Every npm package published by this release graph
 must therefore trust `release.yml` in `happier-dev/happier` for scheduled dev and
-standard operations, with the `release-shared` GitHub environment. Reusable
-`release-channel.yml` and `release-npm.yml` do not replace that top-level caller.
+standard operations, with the `release-shared` GitHub environment. The reusable
+`release-npm.yml` executes under that top-level caller.
 Changing a workflow display name or adding another reusable call does not change
 the npm caller identity. Historical combined run
 status remains resumable after the old wrapper is retired. Registry-side trusted
 publisher configuration must be verified by the release owner before publishing;
 local workflow tests do not verify npm's configuration. Register the workflow filename
-without `.github/workflows/`; do not add a long-lived `NPM_TOKEN` fallback.
+without `.github/workflows/`. Publishing uses only trusted publishing: the publish
+jobs inject no npm token and set no `registry-url` (setup-node would export a
+placeholder token). The packages' npm setting "Require two-factor authentication
+and disallow tokens" keeps it that way; do not add a long-lived `NPM_TOKEN` fallback.
 `ENEEDAUTH` in all npm publisher jobs while the release actor and OIDC steps are
 otherwise healthy usually means the top-level caller is absent or mismatched in
 npm's trusted-publisher configuration. Verify the package/version in the npm
 registry after publication rather than relying only on the workflow badge.
 
-The scheduled `dev` release uses that same top-level `release.yml` identity. It
-promotes the verified CLI candidate first, then calls
+The scheduled `dev` release uses that same top-level `release.yml` identity. The graph dispatches npm when its selected immutable candidates are verified,
+in parallel with eligible rolling publication. The node-mode job calls
 `release-npm.yml` with `channel=dev`, `npm_tag=dev`, and the exact candidate SHA and
 version. This publishes `@happier-dev/cli@dev`; stable uses `latest`, while retired
 preview's `next` stays frozen. The reusable workflow retains `release-shared`,
@@ -939,27 +845,16 @@ from binary submission.
 
 #### Retry publication of an uploaded binary
 
-Use `build-ui-mobile-local.yml` with `action=retry_store_publication`,
-`environment=production`, and `platform=ios` or `android`. Set `source_ref` to the
-binary's exact 40-character source SHA and `release_notes_id` to its approved
-release id. Set the matching production profile (`profile=auto` selects it).
+For iOS, resume the original release operation at `mobile:publish-app-store`.
+It uses the uploaded binary's recorded identity and the approved release notes.
+For an Android binary already in Google Play, run
+`scripts/pipeline/expo/store-publish.mjs` from the exact candidate checkout with
+`--platform android`, the uploaded `--android-version-code`, and the bound
+`--release-notes-json`, `--release-id`, `--source-sha`, and `--app-version`.
+To retry a failed upload, resume the original `mobile:submit-ios` or
+`mobile:submit-android` node with its retained build artifact.
 
-For iOS, pass `retry_testflight_eas_build_id` for the exact EAS build, or pass
-both `retry_testflight_build_number` and `retry_testflight_app_version` for a
-local IPA. An EAS submission id is not an EAS build id. For Android, pass
-`retry_store_version_code` and `retry_testflight_app_version` for the exact
-uploaded AAB. The workflow reads the canonical notes from the candidate source
-and calls `scripts/pipeline/expo/store-publish.mjs`; it performs no native build
-or binary resubmission.
-
-Keep `retry_android_store_submit` for its existing purpose: resubmitting a
-retained AAB when the binary upload itself needs recovery. Once the exact
-binary is uploaded, use `retry_store_publication` for notes, review, or rollout
-recovery. Do not use native rebuilds or binary resubmission to repair a
-publication-only failure.
-
-The retry writes `store-publication-status.json` and adds the observation to the
-workflow summary. iOS reports `uploaded`, `processing`, `waiting_for_review`,
+The publication node records the observed store state. iOS reports `uploaded`, `processing`, `waiting_for_review`,
 `in_review`, `pending_release`, `published`, `rejected`, or `action_required`,
 together with the observed App Store state and exact build/version identities
 when available. `waiting_for_review` proves review submission, not public
@@ -982,19 +877,16 @@ availability.
 ### Best-effort TestFlight distribution
 
 The native iOS build/submission and App Store processing/group attachment are
-separate phases. After the signed build is submitted, the mobile workflow writes
-its exact EAS build id or local IPA build identity and dispatches reconciliation
-from the current trusted control checkout. Preview/dev use
-`retry_testflight_distribution`; the production follow-up uses
-`retry_store_publication` with the approved release-note identity, even when no
-external TestFlight groups are configured. Release promotion therefore does not
-hold a runner or the whole release open while Apple processes a build.
+separate phases. The release graph records the submitted build identity and
+dispatches `mobile:testflight` separately. Production also dispatches
+`mobile:publish-app-store` with the approved release-note identity, even when no
+external TestFlight groups are configured. Resume the failed reconciliation node
+from the original operation to retry processing or group attachment.
 
-The reconciliation run validates the source ref, environment, profile, app id,
-and build identity before querying App Store Connect. A skipped fingerprint build
-is an explicit no-op. A failed reconciliation remains visible and can be retried
-with the same recovery action; it must not trigger another native build or cause
-already verified product candidates to be rebuilt.
+For a historical TestFlight build outside the graph, use
+`build-ui-mobile-local.yml` with `action=retry_testflight_distribution`. Supply
+the exact EAS build ID and source ref, or both the existing App Store Connect
+build number and app version. An EAS submission ID identifies a submission.
 
 A successful dispatch proves only that reconciliation was requested, not that
 Apple processed or distributed the build. Attachment errors remain failures in
@@ -1003,48 +895,39 @@ and app groups, and an absent group is not silently treated as success. Recover
 an uploaded local IPA with its build number and app version; an EAS submission
 id is not an EAS build id.
 
-If a rolling upload is interrupted after the immutable Release was published,
-rerun the owning publisher with the same `channel` and its version as
-`retry_version`. Leave `source_ref=auto`: recovery derives the exact authorized
-SHA from the product's immutable version tag, so it remains valid after the
-channel branch and current control-checkout package base advance. Recovery
-accepts only the latest published immutable Release for that product and
-channel; it does not permit rollback to an arbitrary older version. The
-supported publishers are:
-
-- **PUBLISH — CLI Binaries (GitHub)** (`publish-cli-binaries.yml`)
-- **PUBLISH — Stack Binaries (GitHub)** (`publish-hstack-binaries.yml`)
-- **PUBLISH — Server Runtime (GitHub)** (`publish-server-runtime.yml`)
-- **PUBLISH — UI Web Bundle (GitHub)** (`publish-ui-web.yml`)
-
-This recovery path copies the existing immutable bytes; it does not rebuild,
-allocate a new version, sign new bytes, or mutate the immutable Release. For
-example:
+If a rolling upload is interrupted after immutable publication, resume the
+original operation on either host. For example, to finish server promotion:
 
 ```bash
-gh workflow run publish-server-runtime.yml \
-  --repo OWNER/REPOSITORY \
-  --ref dev \
-  -f channel=preview \
-  -f source_ref=auto \
-  -f allow_stable=false \
-  -f retry_version=0.2.2-preview.123
+node scripts/pipeline/run.mjs release --resume <operation> --nodes server:promote
 ```
+
+Omit `--nodes` to finish all remaining nodes, or select `cli:promote`,
+`stack:promote`, `server:promote`, or `ui-web:promote` from the saved plan.
+On the Mac, use the saved operation checkpoint and supply the original approved
+intent for production. On GitHub, re-run the failed jobs of the original
+release run, or dispatch `release.yml` again with `resume_run_id` set to that
+run's ID; the coordinator loads the original request and checkpoint and resumes
+the remaining nodes.
+
+The runner verifies and reuses the saved immutable version. The resume rules
+above apply to recorded hosted promotion runs. Unfinished promotions use the
+existing bytes. Rolling publication still requires a forward version.
 
 ## Deploy branches → production infrastructure
 
-Development change, pending operator switch: server and UI promotion publish
+Development change, pending operator switch: the release graph publishes
 hosted images in CI before advancing the deploy ref with the existing
-compare-and-swap operation. The publisher builds from that exact candidate and
-returns `hosted_images`, mapping each service to
+compare-and-swap operation. The publisher builds from the admitted candidate
+and returns the digest map as the `hosted_images` input to `deploy.yml`,
+mapping each service to
 `ghcr.io/happier-dev/relay-server:<server-version>-<channel>-<source-sha>@sha256:<digest>`
 for both API and worker, and `ghcr.io/happier-dev/webapp:<ui-version>-<channel>-<source-sha>@sha256:<digest>` for UI.
 Channel tags remain convenient aliases; deployment consumes the digest-pinned
 output. API and worker use the same public relay image with full/Postgres runtime
 env; UI uses the generic webapp stage, published to both GHCR and
-`happierdev/webapp` on Docker Hub. Server promotion requires the exact server
-artifact version, supplied by runtime publication or the `server_version` input;
-the immutable release target must match the hosted image's candidate SHA.
+`happierdev/webapp` on Docker Hub. The server image build uses the graph’s exact runtime version and checks that
+the immutable release target matches the candidate SHA.
 
 After a changed deploy ref, or when `force_deploy` is selected, promotion updates
 Dokploy's `dockerImage` plus documented runtime env and requests deployment, API before worker. It refuses
@@ -1092,11 +975,15 @@ uses `REVENUECAT_SECRET_KEY` and authenticates webhook requests against
 build identity (`internaldev`, `internalpreview`, `publicdev`, `preview`) sends no
 analytics unless `EXPO_PUBLIC_POSTHOG_KEY_<IDENTITY>` (for example
 `EXPO_PUBLIC_POSTHOG_KEY_PREVIEW`) is set for its build (`apps/ui/app.config.js`).
-The same public project key is the `POSTHOG_API_KEY` repository variable, the
-one source for the builds that run in GitHub Actions: the desktop build passes
-it to the pipeline, and the website and docs builds pass it as
-`VITE_POSTHOG_KEY` and `NEXT_PUBLIC_POSTHOG_KEY`. A production desktop build
-fails without it.
+The builds that run in GitHub Actions take the public app keys from two repository variables:
+`POSTHOG_API_KEY` (the PostHog project key) and `SENTRY_DSN` (the crash-report address). The
+desktop, local-runner mobile and over-the-air update builds pass them to the pipeline, which fills
+the `EXPO_PUBLIC_*` names the app reads; the website and docs builds pass the PostHog key as
+`VITE_POSTHOG_KEY` and `NEXT_PUBLIC_POSTHOG_KEY`. On the local Mac, the release runner uses the
+operator's `gh` login to read any missing app keys from those same repository variables once per
+operation. Production desktop, native mobile and OTA builds in the release graph require both
+valid keys before compilation on either host. Cloud mobile builds take both from the Expo
+`production` environment instead.
 `HAPPIER_PRODUCTION_SERVER_URL` / `HAPPIER_PREVIEW_SERVER_URL` configure the UI
 at runtime through `DOKPLOY_UI_SERVER_URL`, which the adapter writes as
 `HAPPIER_WEBAPP_SERVER_URL`. Self-hosters set that container env directly.
@@ -1139,10 +1026,8 @@ desired prior publication. This does not move deploy refs or reverse database
 migrations. Verify the running image digests, API health/version, worker queue
 processing and UI before accepting the rollout.
 
-Docs and website stay on Cloudflare by owner decision (2026-11-03), outside this
-API/worker/UI change. Existing legacy deploy-branch hooks remain separate. For those hooks,
-`DEPLOY_WEBHOOK_URL` is the base URL and `HAPPIER_DOCS_DEPLOY_WEBHOOKS` /
-`HAPPIER_WEBSITE_DEPLOY_WEBHOOKS` are newline-separated IDs or full URLs.
+The release graph deploys docs and website as Cloudflare Workers through the
+promotion workflows. Their deploy refs record the promoted revision.
 
 Repository variables used for exact hosted-server completion proof:
 
@@ -1177,30 +1062,36 @@ For the server, database migrations should be automated as part of the deploymen
 - Do not rely on API and worker startup races as migration ownership. Prisma's database lock serializes contenders, but it cannot preserve the winning migration when an orchestrator terminates that container for missing its startup-health window.
 - Avoid running migrations at image build-time (Dockerfile), since migrations require a live DB connection.
 
-### Weekly non-publishing build validation
+### On-demand CI
 
-`release-build-dry-run.yml` runs every Monday at 04:17 UTC and supports manual
-dispatch from `dev`. It resolves the current `dev` SHA once and uses it for all
-builds. The schedule must also be installed on the repository default branch.
+Use `tests-dispatch.yml` for full CI suites. For the 0.3 journey and unit suites,
+dispatch it on `v0.3` with `profile=custom` and
+`custom_checks=e2e_core,e2e_core_slow,ui_e2e,daemon_e2e,ui,cli,server,stack,plugin_workspaces`.
+The scheduled 0.3 alpha dispatch (`nightly-alpha.yml` on `dev`) is paused until alpha runs
+through the release graph; dispatch `nightly-alpha.yml` on `v0.3` directly meanwhile.
 
-The Docker publisher's reusable `build_only` input runs actual multi-platform
+### Manual non-publishing build validation
+
+Dispatch `release-build-dry-run.yml` from `dev`. The workflow resolves the
+current `dev` SHA once and uses it for all builds.
+
+The reusable Docker build workflow runs actual multi-platform
 builds with `--no-push`, without registry authentication or Sentry mutation.
 Relay and dev-box images consume the existing verified dev release artifacts;
 the webapp image builds current source and exercises dependency acquisition.
-Weekly builds do not restore the GHA Docker layer cache. `--dry-run` remains a
+These builds do not restore the GHA Docker layer cache. `--dry-run` remains a
 command preview and is not build validation.
 
-Desktop reuses `build-tauri.yml` with `preparation_only: true` and
-`publish_release: false`; it stops before signing and publication. The workflow
-passes no secrets. CLI archives and runtime smoke use the same native build
+Desktop runs the unsigned candidate builds in `build-tauri.yml` using read-only
+permissions and no secrets. CLI archives and runtime smoke use the same native build
 recipe as source CI, covering Linux x64/arm64, macOS Intel/Apple Silicon and
 Windows x64. Desktop retains its existing hosted runner matrix. The mobile workflow uses
-the self-hosted `xcode-27` label for iOS; this weekly workflow does not reserve
+the self-hosted `xcode-27` label for iOS; this manual workflow does not reserve
 that runner. Build jobs do not deploy or create releases.
 
 EAS Android and iOS are not covered yet. The existing reusable mobile workflow
 requires Expo authentication, uses `release-shared`, and supplies signing/store
 credentials even for `build_only`. A credential-isolated, non-incrementing EAS
-build path is required before adding it to this secret-free weekly workflow.
+build path is required before adding it to this secret-free manual workflow.
 The existing source-CI native compile checks continue to cover unsigned native
 compilation; they are not a substitute for an EAS local build.

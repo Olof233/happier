@@ -23,7 +23,11 @@ import {
     type PetCompanionTrayItem,
 } from '@/components/pets/activity';
 import { useMergedPetCompanionActivityModel } from '@/components/pets/external/useMergedPetCompanionActivityModel';
-import { useOpenExternalSourceTrayItem } from '@/components/pets/external/useOpenExternalSourceTrayItem';
+import {
+    useMarkShadowedExternalSourcesRead,
+    useOpenExternalSourceTrayItem,
+} from '@/components/pets/external/useOpenExternalSourceTrayItem';
+import { useOpenLocalChatTrayItem } from '@/desktop/local/useOpenLocalChatTrayItem';
 import { DEFAULT_BUILT_IN_PET_ID } from '@/components/pets/builtIns/builtInPetRegistry';
 import {
     openDesktopPetOverlayTrayItem,
@@ -38,7 +42,7 @@ import { PetCompanionState } from '@/components/pets/render/PetCompanionState';
 import { resolvePetCompanionOverlayMetrics } from '@/components/pets/render/petCompanionDisplayMetrics';
 import { PetSprite } from '@/components/pets/render/PetSprite.native';
 import { usePetAnimatedFrame } from '@/components/pets/render/usePetAnimatedFrame';
-import { usePetSpritesheetSource } from '@/components/pets/render/usePetSpritesheetSource';
+import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import type { SelectedPetPackageSource } from '@/components/pets/source/resolveSelectedPetPackage';
 import { PetCompanionActivityTray } from '@/components/pets/tray/PetCompanionActivityTray';
@@ -100,7 +104,8 @@ const NativePetCompanionSprite = React.memo(function NativePetCompanionSprite(pr
     appActive: boolean;
     animate: boolean;
     animationSpeeds?: Readonly<Record<string, unknown>>;
-    spritesheetSource: ReturnType<typeof usePetSpritesheetSource>;
+    spritesheetSource: ReturnType<typeof usePetSpritesheetSourceResult>['source'];
+    atlasHeight: number;
     scale: number;
 }>): React.ReactElement {
     const frame = usePetAnimatedFrame({
@@ -115,6 +120,7 @@ const NativePetCompanionSprite = React.memo(function NativePetCompanionSprite(pr
             testID="pet-app-shell-companion-sprite"
             frame={frame}
             spritesheetSource={props.spritesheetSource}
+            atlasHeight={props.atlasHeight}
             scale={props.scale}
         />
     );
@@ -133,7 +139,8 @@ type NativePetCompanionInteractiveLayerProps = Readonly<{
     desktopPetOverlayCapsuleOpacity: ReturnType<typeof useLocalSetting<'desktopPetOverlayCapsuleOpacity'>>;
     reducedMotion: boolean;
     safeAreaInsets: ReturnType<typeof useSafeAreaInsets>;
-    spritesheetSource: ReturnType<typeof usePetSpritesheetSource>;
+    spritesheetSource: ReturnType<typeof usePetSpritesheetSourceResult>['source'];
+    atlasHeight: number;
 }>;
 
 const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanionInteractiveLayer(
@@ -156,6 +163,8 @@ const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanio
     const rootHeight = hasTrayItems ? geometry.expandedWindowHeight : metrics.spriteHeight;
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
     const openExternal = useOpenExternalSourceTrayItem();
+    const openLocal = useOpenLocalChatTrayItem();
+    const markShadowedExternalSourcesRead = useMarkShadowedExternalSourcesRead();
 
     React.useEffect(() => {
         setTrayOpen((current) => {
@@ -209,10 +218,11 @@ const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanio
         await openDesktopPetOverlayTrayItem({
             item,
             executor: actionExecutor,
-            showMainWindow: async () => undefined,
             openExternal,
+            openLocal,
+            markShadowedExternalSourcesRead,
         });
-    }, [actionExecutor, openExternal]);
+    }, [actionExecutor, markShadowedExternalSourcesRead, openExternal, openLocal]);
     const handleQuickReply = React.useCallback(async (item: PetCompanionTrayItem, message: string) => {
         await sendDesktopPetOverlayQuickReply({ item, message, executor: actionExecutor });
     }, [actionExecutor]);
@@ -277,6 +287,7 @@ const NativePetCompanionInteractiveLayer = React.memo(function NativePetCompanio
                             animate={animateFrame}
                             animationSpeeds={props.petsAnimationSpeeds}
                             spritesheetSource={props.spritesheetSource}
+                            atlasHeight={props.atlasHeight}
                             scale={metrics.scale}
                         />
                     </Pressable>
@@ -312,7 +323,8 @@ function NativePetCompanionActivityLayer(props: Readonly<{
     const keyboardHeight = useKeyboardHeight();
     const reducedMotion = useReducedMotionPreference();
     const appActive = useRuntimeActive();
-    const spritesheetSource = usePetSpritesheetSource(props.source, DEFAULT_BUILT_IN_PET_ID);
+    const spritesheet = usePetSpritesheetSourceResult(props.source, DEFAULT_BUILT_IN_PET_ID);
+    const spritesheetSource = spritesheet.source;
 
     return (
         <NativePetCompanionInteractiveLayer
@@ -329,6 +341,7 @@ function NativePetCompanionActivityLayer(props: Readonly<{
             reducedMotion={reducedMotion}
             safeAreaInsets={safeAreaInsets}
             spritesheetSource={spritesheetSource}
+            atlasHeight={spritesheet.atlasHeight}
         />
     );
 }

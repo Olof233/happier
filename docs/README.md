@@ -14,13 +14,18 @@ This folder documents how Happier works internally, with a focus on protocol, ba
 - binary-runtime.md: Binary-safe runtime rules and bundled internal workspace packaging.
 - backend-architecture.md: Internal backend structure, data flow, and key subsystems.
 - deployment.md: How to deploy the backend and required infrastructure.
-- cli-architecture.md: CLI and daemon architecture and how they interact with the server.
+- cli-architecture.md: CLI and daemon architecture and how they interact with the server; includes the current development section for the SourcePet local desktop companion and its Event V1 contract.
 - codex-feature-matrix.md: Low-level Codex implementation matrix and unified-architecture migration notes.
 - claude-feature-matrix.md: Low-level Claude implementation matrix and unified-architecture migration notes.
 - opencode-feature-matrix.md: Low-level OpenCode implementation matrix and unified-architecture migration notes.
 - pi-feature-matrix.md: Low-level PI implementation matrix and unified-architecture migration notes.
 - acp-provider-feature-matrix.md: Canonical-source map for shared ACP agent behavior and documentation boundaries.
 - issue-triage.md: How the GitHub issue triage workflows are wired to maintainer tooling.
+- sourcepet-integration/p0-baseline-and-licenses.md: **OLD PLAN** historical P0 source baseline and license record, including a parent-reference-only inventory of the old SourcePet baseline (not target runtime dependencies).
+- sourcepet-integration/p0-feature-map.md: **OLD PLAN** historical P0 feature mapping between the old SourcePet baseline and Happier.
+- sourcepet-integration/p0-account-and-offline.md: **OLD PLAN** historical P0 account/offline boundary notes from before the local desktop companion implementation.
+- sourcepet-integration/p0-overlay-capability.md: **OLD PLAN** historical P0 Tauri overlay capability comparison.
+- sourcepet-integration/p3-verification.md: Dated local synthetic/hidden verification and real-limit evidence (not release proof). Section 23 is a historical merge-scope batch; sections 24–29 later local-chat/desktop work.
 
 ## Conventions
 - Paths and field names reflect the current implementation in `apps/server`.

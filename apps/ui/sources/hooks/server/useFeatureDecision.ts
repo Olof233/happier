@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { FeatureDecision, FeatureId } from '@happier-dev/protocol';
 
 import {
+    resolveDesktopLocalFeatureDecision,
     resolveMainSelectionFeatureDecision,
     resolveRuntimeFeatureDecisionFromSnapshot,
     useServerFeaturesMainSelectionSnapshot,
@@ -12,11 +13,13 @@ import { resolveFeatureDecisionSnapshotStrategy } from '@/sync/domains/features/
 import { useEffectiveServerSelection } from '@/hooks/server/useEffectiveServerSelection';
 import type { FeatureScopeParams } from './featureScope';
 import { useFeatureLocalPolicySettings } from './useFeatureLocalPolicySettings';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 export type FeatureDecisionScopeParams = FeatureScopeParams;
 
 export function useFeatureDecision(featureId: FeatureId, scope?: FeatureDecisionScopeParams): FeatureDecision | null {
     const settings = useFeatureLocalPolicySettings();
+    const desktopLocalMode = isDesktopLocalMode();
     const scopeKind = scope?.scopeKind ?? 'main_selection';
     const selection = useEffectiveServerSelection();
     const hasMainSelectionServerIds = selection.serverIds.length > 0;
@@ -43,6 +46,17 @@ export function useFeatureDecision(featureId: FeatureId, scope?: FeatureDecision
 
     return React.useMemo(
         () => {
+            if (desktopLocalMode) {
+                return resolveDesktopLocalFeatureDecision({
+                    featureId,
+                    settings,
+                    scope: scopeKind === 'runtime'
+                        ? { scopeKind: 'runtime' }
+                        : scopeKind === 'spawn'
+                            ? { scopeKind: 'spawn', ...(spawnServerId ? { serverId: spawnServerId } : {}) }
+                            : { scopeKind: 'main_selection' },
+                });
+            }
             if (scopeKind === 'runtime') {
                 return resolveRuntimeFeatureDecisionFromSnapshot({
                     featureId,
@@ -78,6 +92,7 @@ export function useFeatureDecision(featureId: FeatureId, scope?: FeatureDecision
             });
         },
         [
+            desktopLocalMode,
             featureId,
             hasMainSelectionServerIds,
             mainSelectionSnapshot,

@@ -66,7 +66,9 @@ function createExecutionRunMcpServersResolver(opts: Readonly<{
   backendTarget?: BackendTargetRefV1;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   onMaterialized: (cleanup: () => void) => void;
+  explicitResolver?: () => Promise<Record<string, McpServerConfig>>;
 }>): (context?: ExecutionRunMcpResolutionContext) => Promise<Record<string, McpServerConfig>> {
+  if (opts.explicitResolver) return () => opts.explicitResolver!();
   let resolution: Promise<Record<string, McpServerConfig>> | null = null;
   return (context = {}) => {
     if (!resolution) {
@@ -278,6 +280,13 @@ export function createExecutionRunBackend(opts: Readonly<{
    */
   connectedServicesCleanup?: (() => Promise<void>) | null;
   interactivePermissionHandler?: AcpPermissionHandler;
+  /** Local chat should never read account credentials or spawn Happier MCP bridges. */
+  localRuntime?: boolean;
+  /** Complete child environment overlay for local chat providers. */
+  runtimeEnv?: Readonly<Record<string, string>>;
+  /** Keep every provider-native permission request interactive (no automatic allow). */
+  nativePermissions?: boolean;
+  resolveMcpServers?: () => Promise<Record<string, McpServerConfig>>;
 }>): AgentBackend {
   const connectedServicesCleanup = opts.connectedServicesCleanup ?? null;
   const mcpMaterialCleanups: Array<() => void> = [];
@@ -301,6 +310,9 @@ export function createExecutionRunBackend(opts: Readonly<{
         if (mcpMaterialDisposed) cleanup();
         else mcpMaterialCleanups.push(cleanup);
       },
+      ...((opts.resolveMcpServers || opts.localRuntime)
+        ? { explicitResolver: opts.resolveMcpServers ?? (async () => ({})) }
+        : {}),
     });
     if (accountSettings && opts.backendTarget?.kind === 'builtInAgent') {
       assertBackendEnabledByAccountSettings({
@@ -334,11 +346,31 @@ export function createExecutionRunBackend(opts: Readonly<{
     const runPermissionScope = opts.interactivePermissionHandler && runId
       ? createRunScopedExecutionPermissionHandler({ runId, handler: opts.interactivePermissionHandler })
       : null;
-    const permissionHandler = createExecutionRunPermissionHandler({
-      backendId,
-      permissionMode: opts.permissionMode,
-      interactiveHandler: runPermissionScope?.handler,
-    });
+    const permissionHandler = opts.nativePermissions
+      ? {
+          // Never expose an immediate/auto-approval shortcut on the interactive local path.
+          handleToolCall: async (toolCallId: string, toolName: string, input: unknown, context?: Parameters<AcpPermissionHandler['handleToolCall']>[3]) => {
+            if (!opts.interactivePermissionHandler) return { decision: 'denied' as const };
+            return await opts.interactivePermissionHandler.handleToolCall(toolCallId, toolName, input, context);
+          },
+          cancelPendingRequest: (requestId: string, reason: string) => (
+            opts.interactivePermissionHandler?.cancelPendingRequest?.(requestId, reason) ?? false
+          ),
+          abortPendingRequestsAndFlush: async (
+            reason: string,
+            options?: Parameters<NonNullable<AcpPermissionHandler['abortPendingRequestsAndFlush']>>[1],
+          ) => {
+            await opts.interactivePermissionHandler?.abortPendingRequestsAndFlush?.(reason, options);
+          },
+          retainPendingRequestPastTurn: (requestId: string) => (
+            opts.interactivePermissionHandler?.retainPendingRequestPastTurn?.(requestId) ?? false
+          ),
+        }
+      : createExecutionRunPermissionHandler({
+          backendId,
+          permissionMode: opts.permissionMode,
+          interactiveHandler: runPermissionScope?.handler,
+        });
     const descriptor = getExecutionRunBackendDescriptor(backendId);
     if (!descriptor) {
       throw new Error(`Unsupported execution-run backend: ${backendId}`);
@@ -368,6 +400,9 @@ export function createExecutionRunBackend(opts: Readonly<{
       cwd: opts.cwd,
       ephemeral: shouldCleanupIsolation,
     };
+    const localEnv = opts.runtimeEnv
+      ? { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')), ...opts.runtimeEnv }
+      : null;
     const resolvedBaseBundle = shouldIsolate ? resolveBackendIsolationBundle(isolationRequest) : null;
     if (shouldCleanupIsolation) {
       acquiredIsolationCleanup = resolvedBaseBundle?.cleanup ?? null;
@@ -379,11 +414,15 @@ export function createExecutionRunBackend(opts: Readonly<{
     const baseBundle = resolvedBaseBundle && hasConnectedServicesEnv && connectedServicesEnv
       ? { ...resolvedBaseBundle, env: { ...resolvedBaseBundle.env, ...connectedServicesEnv } }
       : resolvedBaseBundle;
-
-    // The backend's contribution may add env and cleanup, or refuse an ephemeral run it cannot isolate.
-    const bundle = baseBundle && descriptor.resolveIsolation
-      ? descriptor.resolveIsolation(isolationRequest, baseBundle)
+    const localBaseBundle = localEnv
+      ? (baseBundle ? { ...baseBundle, env: { ...baseBundle.env, ...localEnv } } : { env: localEnv })
       : baseBundle;
+
+    // Local interactive chat supplies its own explicit environment and keeps provider-native
+    // permissions, without touching account-scoped execution-run isolation cleanup.
+    const bundle = localBaseBundle && descriptor.resolveIsolation && !opts.localRuntime && !opts.nativePermissions
+      ? descriptor.resolveIsolation(isolationRequest, localBaseBundle)
+      : localBaseBundle;
     if (shouldCleanupIsolation) {
       acquiredIsolationCleanup = bundle?.cleanup ?? acquiredIsolationCleanup;
     }
@@ -395,6 +434,7 @@ export function createExecutionRunBackend(opts: Readonly<{
       modelId: opts.modelId,
       ...(opts.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides } : {}),
       permissionMode: opts.permissionMode,
+      ...(opts.nativePermissions ? { nativePermissions: true } : {}),
       accountSettings,
       resolveMcpServers,
       permissionHandler,

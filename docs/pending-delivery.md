@@ -202,10 +202,18 @@ their exact submission hook as acceptance evidence.
 
 In development source, identical unresolved Claude terminal attempts remain
 ambiguous: transcript text and a new provider UUID cannot identify a Pending
-row. Already ambiguous evidence and delayed echoes of hook-confirmed prompts
-cannot settle a later attempt. Exact canonical retirement removes the retired
-attempt's correlation without reporting provider acceptance; new unique evidence
-can then settle a remaining attempt.
+row. The arbiter holds a second prompt with the same normalized text until the
+first attempt is accepted or retired. Distinct steers can still enter Claude's
+queue together. Already ambiguous evidence, confirmed transcript rows, and
+delayed echoes of hook-confirmed prompts cannot settle a later attempt. Rechecking
+recent transcript evidence preserves the original assignment of each native
+queue operation. Exact canonical retirement releases the retired attempt's
+correlation so new unique evidence can settle a remaining attempt.
+
+A standalone Claude `/compact` may create a foreground turn without a new
+`UserPromptSubmit` hook. Its live manual compaction boundary completes that
+turn through the existing lifecycle so the relay can release the next queued
+prompt. Automatic compaction continues the existing turn.
 
 The UI's canonical pending snapshot owns exact server-row reconciliation.
 Receiving a committed user message whose `localId` matches a displayed
@@ -251,7 +259,31 @@ unavailability, and lost socket acknowledgements through the same exact-`localId
 operation while its session/runtime authority remains current. This retries only
 the idempotent server settlement, never provider input. Existing server-directed
 delays and the acknowledgement-loss retry cadence govern retry waits; reconnect,
-runtime replacement, and close retain their existing cancellation fences.
+runtime replacement, and close use the existing Session lifecycle.
+
+The relay assigns the committed transcript sequence. Claude's Agent SDK, legacy
+remote runner, and Unified Terminal admit transcript observations and exact
+accepted Pending settlements to the same Session mutation outbox. A settlement
+enters after the transcript rows already admitted and depends on its exact Turn
+begin when a Turn is present. Later output stays behind a retryable settlement.
+On reconnect in the same process, the outbox resumes delivery using the current
+transport. Ending the Session client ends this live custody. A process exit or
+downgrade before settlement uses the existing delivery-uncertain recovery.
+
+A current publisher can include exact live acceptance for a held Pending row in
+its next claim. The relay can then select a different eligible explicit Send Now
+or Steer Now while the earlier accepted row awaits settlement. Automatic
+delivery still waits for settlement, with the existing exception for pipelining
+steers behind held native steers. A held row with unknown or inherited custody
+follows the existing rejoin rule. The claim returns held-row statuses and the
+selected body through the same transaction.
+
+The Agent SDK runner publishes buffered tool calls and results before an SDK echo
+or attributed result reports acceptance. Publishing these rows enters the launcher
+queue without waiting for relay acknowledgements. Retained streamed text whose
+first write is already queued keeps that place when relay readiness returns.
+After Send Now interrupts an SDK turn, the launcher records the aborted turn and
+lets the SDK accept the replacement prompt while the ordered transcript drains.
 
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info

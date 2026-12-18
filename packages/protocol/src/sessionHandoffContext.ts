@@ -1,6 +1,23 @@
 import { z } from 'zod';
 import { lazySchema } from './lazySchema.js';
 
+/**
+ * Session metadata key carrying the current accumulated structured handoff
+ * notes across in-place Agent transitions. Per-boundary snapshots remain on
+ * each transition divider; this metadata slot is only the current notes the
+ * next boundary inherits unless the caller explicitly replaces/clears them.
+ */
+export const SESSION_HANDOFF_CONTEXT_METADATA_KEY = 'sessionHandoffContextV1' as const;
+
+/**
+ * How a request's structured handoff context applies to the Session's carried
+ * notes: `replace` means the supplied context is the complete edited draft;
+ * `merge` (or absent, for legacy partial callers) supplements what is carried.
+ * Absence of `handoffContext` always inherits the carried notes unchanged.
+ */
+export const SessionHandoffContextModeV1Schema = lazySchema(() => z.enum(['replace', 'merge']));
+export type SessionHandoffContextModeV1 = z.infer<typeof SessionHandoffContextModeV1Schema>;
+
 export const SessionHandoffEntrySourceV1Schema = lazySchema(() => z.enum(['user', 'agent']));
 export type SessionHandoffEntrySourceV1 = z.infer<typeof SessionHandoffEntrySourceV1Schema>;
 
@@ -45,34 +62,45 @@ export const WorkspaceGitBaselineV1Schema = lazySchema(() => z
     staged: z.array(z.string().min(1).max(4000)).max(500),
     unstaged: z.array(z.string().min(1).max(4000)).max(500),
     untracked: z.array(z.string().min(1).max(4000)).max(500),
+    /**
+     * The normalized workspace directory the baseline was captured for.
+     * Optional for backwards compatibility; when present, a transition from a
+     * different directory refuses attribution instead of comparing unrelated Git
+     * states.
+     */
+    workspacePath: z.string().min(1).max(4000).optional(),
+    /** True when the baseline itself had to omit paths beyond its file bound. */
+    truncated: z.boolean().optional(),
   })
   .strict());
 export type WorkspaceGitBaselineV1 = z.infer<typeof WorkspaceGitBaselineV1Schema>;
 
-const WorkspaceFileSummaryV1Schema = z
+const WorkspaceFileSummaryV1Schema = lazySchema(() => z
   .object({
     count: z.number().int().nonnegative(),
     files: z.array(z.string().max(4000)).max(200),
   })
-  .strict();
+  .strict());
 
-const WorkspaceAttributionBucketV1Schema = z
+const WorkspaceAttributionBucketV1Schema = lazySchema(() => z
   .object({
     staged: WorkspaceFileSummaryV1Schema,
     unstaged: WorkspaceFileSummaryV1Schema,
     untracked: WorkspaceFileSummaryV1Schema,
   })
-  .strict();
+  .strict());
 
-const WorkspaceBaselineComparisonV1Schema = z
+const WorkspaceBaselineComparisonV1Schema = lazySchema(() => z
   .object({
     available: z.boolean(),
+    /** Why attribution was withheld, when the baseline itself was unusable. */
+    reason: z.enum(['workspace_changed', 'baseline_truncated']).optional(),
     headBefore: z.string().min(1).max(200).nullable().optional(),
     headChanged: z.boolean().optional(),
     preExisting: WorkspaceAttributionBucketV1Schema.optional(),
     changedSinceBaseline: WorkspaceAttributionBucketV1Schema.optional(),
   })
-  .strict();
+  .strict());
 
 export const WorkspaceHandoffFactsV1Schema = lazySchema(() => z.discriminatedUnion('status', [
   z

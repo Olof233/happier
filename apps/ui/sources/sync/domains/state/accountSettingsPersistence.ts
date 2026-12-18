@@ -19,6 +19,7 @@ import {
 import { getPersistenceStorage, loadPendingSettings, loadSettings, parsePendingSettings } from './persistence';
 import { mergeThemeProfileMigrationEdits, parseThemeProfileMigrationIntent } from '@/theme/profiles/themeProfileMigrationEdits';
 import type { ThemeProfileMigrationIntent } from '@/theme/profiles/themeProfileTypes';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 
 const THEME_MIGRATION_EDITS_KEY = '__themeProfileMigrationEditsV1';
 
@@ -35,6 +36,9 @@ export function loadActiveAccountSettings(): { settings: unknown; version: numbe
 }
 
 export function loadActiveAccountSettingsScope(): AccountSettingsScope | null {
+    // The desktop local workspace never adopts a previously signed-in account's settings cache.
+    // Returning null reads/writes only device-local preferences and leaves the stored scope intact.
+    if (isDesktopLocalMode()) return null;
     const raw = getPersistenceStorage().getString('active-account-settings-scope');
     if (!raw) return null;
     try {

@@ -293,6 +293,62 @@ describe('buildSessionListRenderableMetadata agent identity', () => {
     });
 });
 
+
+describe('managed provider identity projection', () => {
+    it('retains native session/provider turn identity on the real session list renderable', () => {
+        const session = createSessionFixture({
+            id: 'managed-codex-1',
+            metadata: {
+                path: '/repo',
+                flavor: 'codex',
+                machineId: 'machine-1',
+                codexSessionId: 'native-codex-1',
+            },
+            latestTurnId: 'turn-1',
+            sessionTurns: {
+                v: 1,
+                sessionId: 'managed-codex-1',
+                latestTurnId: 'turn-1',
+                updatedAt: 2_000,
+                turns: [{
+                    turnId: 'turn-1',
+                    providerTurnId: 'provider-turn-1',
+                    status: 'in_progress',
+                    startedAt: 2_000,
+                    updatedAt: 2_000,
+                }],
+            },
+        } as any);
+
+        const renderable = buildSessionListRenderableFromSession(session);
+
+        expect(renderable.metadata).toMatchObject({
+            flavor: 'codex',
+            machineId: 'machine-1',
+            codexSessionId: 'native-codex-1',
+            providerTurnId: 'provider-turn-1',
+        });
+        const next = buildSessionListRenderableFromSession({
+            ...session,
+            latestTurnId: 'turn-2',
+            sessionTurns: {
+                ...(session as any).sessionTurns,
+                latestTurnId: 'turn-2',
+                turns: [{
+                    turnId: 'turn-2',
+                    providerTurnId: 'provider-turn-2',
+                    status: 'in_progress',
+                    startedAt: 3_000,
+                    updatedAt: 3_000,
+                }],
+            },
+        } as any);
+        expect(areSessionListRenderablesEqual(renderable, next)).toBe(false);
+        expect(preserveSessionListRenderableStaleFields(renderable, next).metadata?.providerTurnId)
+            .toBe('provider-turn-2');
+    });
+});
+
 describe('buildSessionListRenderableFromSession', () => {
     /**
      * The count has to be projected here or it cannot exist at all: a session-list row is handed

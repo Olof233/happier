@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-test('every desktop channel signs bundled hsetup with the shared Bun JIT entitlement policy', () => {
+test('every desktop channel signs the bundled local sidecar with the shared Bun JIT entitlement policy without bundling hsetup', () => {
   const tauriDir = new URL('../../../apps/ui/src-tauri/', import.meta.url);
   const baseConfig = JSON.parse(readFileSync(new URL('tauri.conf.json', tauriDir), 'utf8'));
   const standalone = readFileSync(new URL('../release/bun-standalone.entitlements.plist', import.meta.url), 'utf8');
@@ -13,7 +13,8 @@ test('every desktop channel signs bundled hsetup with the shared Bun JIT entitle
     const override = JSON.parse(readFileSync(new URL(channel, tauriDir), 'utf8'));
     const bundle = { ...baseConfig.bundle, ...override.bundle };
     const macOS = { ...baseConfig.bundle.macOS, ...override.bundle?.macOS };
-    assert.ok(bundle.externalBin.includes('binaries/hsetup'), channel);
+    assert.ok(bundle.externalBin.includes('binaries/sourcepet-local-sidecar'), channel);
+    assert.equal(bundle.externalBin.includes('binaries/hsetup'), false, channel);
     assert.equal(typeof macOS.entitlements, 'string', channel);
     assert.equal(
       new URL(macOS.entitlements, tauriDir).href,

@@ -97,6 +97,8 @@ installRootLayoutRouteCommonModuleMocks({
 
 vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => authSnapshot,
+    useOptionalAuth: () => authSnapshot,
+    getCurrentAuth: () => authSnapshot,
 }));
 
 vi.mock('@/modal', async () => {

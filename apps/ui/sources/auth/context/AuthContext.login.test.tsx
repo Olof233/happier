@@ -190,4 +190,120 @@ describe('AuthContext.login', () => {
             await clearPersistence();
         }
     });
+
+    it('preserves only device-local pet preferences and clears account/session/machine data on logout', async () => {
+        const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
+        const {
+            clearPersistence,
+            loadLocalPetSourcesBySourceKey,
+            loadLocalSettings,
+        } = await import('@/sync/domains/state/persistence');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const previousLocalSettings = storage.getState().localSettings;
+        const previousLocalPetSources = storage.getState().localPetSourcesBySourceKey;
+        await clearPersistence();
+        storage.setState({
+            localSettings: { ...localSettingsDefaults },
+            localPetSourcesBySourceKey: {},
+        });
+        storage.getState().applyLocalSettings({
+            petsEnabledOverride: 'enabled',
+            desktopPetOverlayEnabledOverride: 'enabled',
+            desktopPetOverlayVisibilityModeOverride: 'alwaysWhenEnabled',
+            desktopPetOverlayCapsuleOpacity: 0.5,
+            petsSelectedPetOverride: { kind: 'happierManagedLocal', sourceKey: 'managed:blink' },
+            petsCompanionWidthPx: 144,
+            petsCompanionSizeScale: 1.15,
+            petsAnimationSpeeds: {
+                idle: 0.5, 'running-right': 1, 'running-left': 1, waving: 1, jumping: 1,
+                failed: 1, waiting: 1, running: 1, review: 0.4,
+            },
+            themePreference: 'dark',
+            desktopPetOverlayAnchor: 'bottomLeft',
+            desktopPetOverlayOffset: { x: 12, y: -8 },
+            themeProfileLegacyAccountScope: { serverId: 'server-account-a', accountId: 'account-a' },
+            sessionLastMobileSurfaceBySessionId: { 'session-secret': 'chat' },
+            petsDismissedCompanionTrayItemKeys: ['waiting:session-secret:1'],
+        });
+        storage.getState().upsertLocalPetSource({
+            kind: 'happierManagedLocal',
+            sourceKey: 'managed:blink',
+            petId: 'blink',
+            displayName: 'Blink',
+            mediaType: 'image/webp',
+            digest: 'sha256:managed',
+            sizeBytes: 128,
+            daemonTarget: { machineId: 'machine-remote', serverId: 'server-account-a' },
+        });
+        storage.getState().upsertLocalPetSource({
+            kind: 'happierManagedLocal',
+            sourceKey: 'managed:desktop-local-blink',
+            petId: 'blink',
+            displayName: 'Desktop Blink',
+            mediaType: 'image/webp',
+            digest: 'sha256:managed-local',
+            sizeBytes: 128,
+            desktopLocal: true,
+        });
+
+        const screen = await renderScreen(
+            React.createElement(AuthProvider, {
+                initialCredentials: { token: buildTokenWithSub('server-test'), secret: 'secret-test' },
+                children: React.createElement(React.Fragment, null),
+            }),
+        );
+        try {
+            const auth = getCurrentAuth();
+            if (!auth) throw new Error('Expected current auth to be set');
+            await act(async () => {
+                await auth.logout();
+            });
+
+            const expectedDeviceSettings = {
+                petsEnabledOverride: 'enabled',
+                desktopPetOverlayEnabledOverride: 'enabled',
+                desktopPetOverlayVisibilityModeOverride: 'alwaysWhenEnabled',
+                desktopPetOverlayCapsuleOpacity: 0.5,
+                petsSelectedPetOverride: { kind: 'happierManagedLocal', sourceKey: 'managed:blink' },
+                petsCompanionWidthPx: 144,
+                petsCompanionSizeScale: 1.15,
+                desktopPetOverlayAnchor: 'bottomLeft',
+                desktopPetOverlayOffset: { x: 12, y: -8 },
+                petsAnimationSpeeds: expect.objectContaining({ idle: 0.5, review: 0.4 }),
+                themePreference: 'dark',
+            };
+            expect(loadLocalSettings()).toMatchObject(expectedDeviceSettings);
+            expect(storage.getState().localSettings).toMatchObject(expectedDeviceSettings);
+            expect(loadLocalSettings().themeProfileLegacyAccountScope).toBe(localSettingsDefaults.themeProfileLegacyAccountScope);
+            expect(storage.getState().localSettings.themeProfileLegacyAccountScope).toBe(localSettingsDefaults.themeProfileLegacyAccountScope);
+            expect(loadLocalSettings().sessionLastMobileSurfaceBySessionId).toEqual(localSettingsDefaults.sessionLastMobileSurfaceBySessionId);
+            expect(storage.getState().localSettings.sessionLastMobileSurfaceBySessionId).toEqual(localSettingsDefaults.sessionLastMobileSurfaceBySessionId);
+            expect(loadLocalSettings().petsDismissedCompanionTrayItemKeys).toEqual([]);
+            expect(storage.getState().localSettings.petsDismissedCompanionTrayItemKeys).toEqual([]);
+            expect(loadLocalPetSourcesBySourceKey()).toEqual({
+                'managed:desktop-local-blink': expect.objectContaining({
+                    sourceKey: 'managed:desktop-local-blink',
+                    desktopLocal: true,
+                }),
+            });
+            expect(storage.getState().localPetSourcesBySourceKey).toEqual({
+                'managed:desktop-local-blink': expect.objectContaining({
+                    sourceKey: 'managed:desktop-local-blink',
+                    desktopLocal: true,
+                }),
+            });
+            expect(loadLocalPetSourcesBySourceKey()['managed:desktop-local-blink']).not.toHaveProperty('daemonTarget');
+            const persisted = JSON.stringify(loadLocalSettings());
+            for (const sensitive of ['account-a', 'server-account-a', 'session-secret', 'machine-remote']) {
+                expect(persisted).not.toContain(sensitive);
+            }
+        } finally {
+            await screen.unmount();
+            await clearPersistence();
+            storage.setState({
+                localSettings: previousLocalSettings,
+                localPetSourcesBySourceKey: previousLocalPetSources,
+            });
+        }
+    });
 });

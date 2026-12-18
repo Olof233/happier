@@ -4,6 +4,7 @@ import {
     mergeUnifiedPetCompanionActivityModel,
     type PetCompanionActivityModel,
 } from '@/components/pets/activity';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 
 import { useExternalSourcesActivityItems } from './useExternalSourcesActivityItems';
 
@@ -17,23 +18,33 @@ export function useMergedPetCompanionActivityModel(
     options?: Readonly<{
         dismissedTrayItemKeys?: ReadonlySet<string> | readonly string[];
         includeExternalSources?: boolean;
+        localItems?: readonly import('@/components/pets/activity').PetCompanionTrayItem[];
     }>,
 ): PetCompanionActivityModel {
     const external = useExternalSourcesActivityItems({
         enabled: options?.includeExternalSources !== false,
     });
+    const pinnedExternalSession = useLocalSetting('petsExternalSourcePinnedSession');
     return React.useMemo(
         () => mergeUnifiedPetCompanionActivityModel({
-            managedItems: managedActivity.trayItems,
+            managedItems: [
+                ...managedActivity.trayItems,
+                ...(options?.localItems ?? []),
+            ],
             externalItems: external.items,
+            availableExternalSessions: external.availableSessions,
+            pinnedExternalSession,
             dismissedTrayItemKeys: options?.dismissedTrayItemKeys,
             fallbackSessionId: managedActivity.sessionId,
         }),
         [
+            external.availableSessions,
             external.items,
             managedActivity.sessionId,
             managedActivity.trayItems,
             options?.dismissedTrayItemKeys,
+            options?.localItems,
+            pinnedExternalSession,
         ],
     );
 }

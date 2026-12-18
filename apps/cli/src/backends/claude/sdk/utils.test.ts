@@ -180,7 +180,9 @@ describe('Claude SDK utils - getDefaultClaudeCodePath', () => {
     const nativeClaudePath = join(localBin, 'claude.exe');
     writeTextFileSync(nativeClaudePath, 'MZ');
 
-    expect(getDefaultClaudeCodePath()).toBe(nativeClaudePath);
+    // Windows filesystem paths are case-insensitive: PATHEXT expansion may return the
+    // executable with the environment's casing (.EXE vs .exe) for the same file.
+    expect(getDefaultClaudeCodePath().toLowerCase()).toBe(nativeClaudePath.toLowerCase());
   });
 
   it('prefers HAPPIER_CLAUDE_PATH when set', () => {

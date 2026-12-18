@@ -1,6 +1,8 @@
 # SourcePet 合并 P0：Tauri 浮窗与 s0 Electron 桌面能力对照
 
-核对日期：2026-12-15。比较对象：SourcePet `87dafde` 的 `desktop/main/app.ts`、`desktop/main/lifecycle.ts`、`desktop/main/desktop-residency.ts`、`native/macos/desktop-window.mm`，以及 Happier `6db54ade4` 的 `apps/ui/src-tauri/src/pet_overlay*`、`window_chrome.rs`、`menu_bar.rs`、`apps/ui/sources/components/pets/**`。本文件是能力与缺口核对，不代表已完成实机验收。
+> **OLD PLAN（历史 P0 记录，非当前计划或运行指南）**：本文件是 2026-12-15 的能力缺口核对与后续建议顺序；其后多批实现已推进，当前实现与日期证据见 `docs/cli-architecture.md` 的 SourcePet local desktop companion 章节和 `docs/sourcepet-integration/p3-verification.md`。本文不指示从父目录构建、测试或运行，也不把外层 SourcePet 当作目标运行时。
+
+核对日期：2026-12-15。比较对象：SourcePet `87dafde` 的 `desktop/main/app.ts`、`desktop/main/lifecycle.ts`、`desktop/main/desktop-residency.ts`、`native/macos/desktop-window.mm`（历史父目录参考），以及 Happier `6db54ade4` 的 `apps/ui/src-tauri/src/pet_overlay*`、`window_chrome.rs`、`menu_bar.rs`、`apps/ui/sources/components/pets/**`。本文件是能力与缺口核对，不代表已完成实机验收。
 
 ## 1. 逐项能力对照
 

@@ -3,85 +3,27 @@
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { releaseTargets } from './component-registry.mjs';
+import { isNativeBuildInput } from '../expo/native-build-cache-inputs.mjs';
+import { CLI_BINARY_TARGETS } from '../../../packages/cli-common/src/componentArtifacts/targets.ts';
 
-/** @param {unknown} value */
-const enabled = (value) => value === true || value === 'true';
-
-/** @param {unknown} value */
-function parseTargets(value) {
-  const targets = String(value ?? '')
-    .split(',')
-    .map((target) => target.trim())
-    .filter(Boolean);
-  for (const target of targets) {
-    if (!releaseTargets.includes(target)) throw new Error(`unsupported release target '${target}'`);
-  }
-  return targets;
-}
-
-/**
- * @param {{ deployTargets: string[]; forceDeploy: boolean;
- * changed: { ui: boolean; cli: boolean; server: boolean; shared: boolean };
- * resume: { cli: boolean; stack: boolean; server: boolean };
- * risks: { mysqlContract: boolean; platformServices: boolean; trustRoots: boolean } }} input
- */
-export function resolveSourceValidationPlan(input) {
-  const targets = new Set(input.deployTargets);
-  const serverRuntimeNeeded = input.resume.server
-    || input.forceDeploy
-    || targets.has('server_runner')
-    || input.changed.server
-    || input.changed.shared;
-  const cliBinariesNeeded = input.resume.cli
-    || input.forceDeploy
-    || targets.has('cli')
-    || input.changed.cli
-    || input.changed.shared;
-  const stackNeeded = input.resume.stack || targets.has('stack');
-
-  return {
-    runMysql: input.risks.mysqlContract && serverRuntimeNeeded,
-    runPlatform: input.risks.platformServices && (serverRuntimeNeeded || cliBinariesNeeded || stackNeeded),
-    runTrustRoots: input.risks.trustRoots,
-  };
-}
-
-/** @param {Record<string, string | undefined>} env */
-export function resolveSourceValidationPlanFromEnvironment(env) {
-  return resolveSourceValidationPlan({
-    deployTargets: parseTargets(env.DEPLOY_TARGETS),
-    forceDeploy: enabled(env.FORCE_DEPLOY),
-    changed: {
-      ui: enabled(env.CHANGED_UI),
-      cli: enabled(env.CHANGED_CLI),
-      server: enabled(env.CHANGED_SERVER),
-      shared: enabled(env.CHANGED_SHARED),
-    },
-    resume: {
-      cli: enabled(env.RESUME_CLI_REQUESTED),
-      stack: enabled(env.RESUME_STACK_REQUESTED),
-      server: enabled(env.RESUME_SERVER_REQUESTED),
-    },
-    risks: {
-      mysqlContract: enabled(env.RISK_MYSQL_CONTRACT),
-      platformServices: enabled(env.RISK_PLATFORM_SERVICES),
-      trustRoots: enabled(env.RISK_TRUST_ROOTS),
-    },
-  });
-}
+/** @type {Record<string, string>} */
+const packagedCliRunners = {
+  'linux-x64': 'ubuntu-24.04',
+  'linux-arm64': 'ubuntu-24.04-arm',
+  'darwin-x64': 'macos-15-intel',
+  'darwin-arm64': 'macos-15',
+  'windows-x64': 'windows-2022',
+};
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
-    const result = resolveSourceValidationPlanFromEnvironment(process.env);
-    const output = process.argv.includes('--pre-release-checks') ? resolvePreReleaseCheckPlan({
-      eventName: process.env.EVENT_NAME ?? '',
+    const output = resolvePreReleaseCheckPlan({
+      devPush: process.env.DEV_PUSH === 'true',
+      cliOnlyHotfix: process.env.CLI_ONLY_HOTFIX === 'true',
       changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
-    }) : {
-      run_mysql: String(result.runMysql),
-      run_platform: String(result.runPlatform),
-      run_trust_roots: String(result.runTrustRoots),
-    };
+      workspaceUiChanged: process.env.WORKSPACE_UI_CHANGED === 'true',
+      sharedOrUnknownInputsChanged: process.env.SHARED_OR_UNKNOWN_INPUTS_CHANGED === 'true',
+    });
     if (process.env.GITHUB_OUTPUT) {
       fs.appendFileSync(
         process.env.GITHUB_OUTPUT,
@@ -98,19 +40,60 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 }
 
 /** Source CI owns selection; release callers keep their explicit selectors.
- * @param {{eventName: string; changedPaths: string[]}} input
+ * @param {{cliOnlyHotfix?: boolean; devPush?: boolean; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
  */
-export function resolvePreReleaseCheckPlan({ eventName, changedPaths }) {
-  const common = eventName === 'schedule' || changedPaths.some((path) =>
+export function resolvePreReleaseCheckPlan({
+  changedPaths, devPush = false, cliOnlyHotfix = false, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
+}) {
+  const packagedCliMatrix = CLI_BINARY_TARGETS
+    // Signing smoke runs both Darwin archives (Intel via Rosetta). CLI hotfixes
+    // also keep a separate run on real Intel hardware.
+    .filter(({ os, arch }) => os !== 'darwin' || (!devPush && (!cliOnlyHotfix || arch === 'x64')))
+    .map(({ os, arch }) => {
+      const target = `${os}-${arch}`;
+      const runner = packagedCliRunners[target];
+      if (!runner) throw new Error(`Packaged CLI CI has no runner for ${target}`);
+      return { target, runner };
+    });
+  const common = changedPaths.some((path) =>
     /^(?:package\.json|(?:pnpm-lock|pnpm-workspace)\.yaml|yarn\.lock|\.node-version|\.github\/workflows\/tests\.yml)$/.test(path)
     || /^(?:\.github\/actions\/|scripts\/ci\/|scripts\/workspaces\/)/.test(path)
     || path === 'scripts/pipeline/release/resolve-source-validation-plan.mjs');
+  const mobileRunners = { android: 'ubuntu-24.04', ios: 'xcode-27' };
+  const sharedNativeInputs = common || sharedOrUnknownInputsChanged
+    || (workspaceUiChanged && changedPaths.some((path) => path.startsWith('packages/')));
+  const mobileNativeMatrix = Object.entries(mobileRunners)
+    .filter(([platform]) => sharedNativeInputs || changedPaths.some((path) =>
+      isNativeBuildInput(path, devPush ? platform : undefined)))
+    .map(([platform, runner]) => ({ platform, runner }));
   return {
+    packaged_cli_matrix: JSON.stringify({ include: packagedCliMatrix }),
     run_self_host_schtasks: common || changedPaths.some((path) =>
       /^(?:apps\/stack\/|scripts\/install\/|packages\/cli-common\/(?:native\/windows\/|src\/(?:service|process)\/))/.test(path)),
     run_packaged_cli: common || changedPaths.some((path) =>
       /^(?:apps\/cli\/|packages\/|scripts\/pipeline\/release\/|scripts\/install\/)/.test(path)),
-    run_mobile_native: common || changedPaths.some((path) =>
-      /^(?:apps\/ui\/(?!src-tauri\/)|packages\/|scripts\/pipeline\/expo\/|scripts\/mobile\/)/.test(path)),
+    run_mobile_native: mobileNativeMatrix.length > 0,
+    mobile_native_matrix: JSON.stringify({ include: mobileNativeMatrix }),
+  };
+}
+
+/**
+ * Ordinary push suites use the workspace closure and keep both cross-product
+ * harnesses for source changes. Explicit release-suite selection is independent.
+ * @param {{ui: boolean; cli: boolean; server: boolean; stack: boolean; sharedPackages: boolean}} impacts
+ * @param {boolean} sourceChanged
+ */
+export function resolveOrdinaryAffectedLaneSelections(impacts, sourceChanged) {
+  return {
+    selected: {
+      run_ui: impacts.ui,
+      run_cli: impacts.cli,
+      run_server: impacts.server,
+      run_stack: impacts.stack,
+      run_shared_packages: impacts.sharedPackages,
+      run_typecheck: sourceChanged,
+      run_e2e_core: sourceChanged,
+    },
+    runUiE2e: sourceChanged,
   };
 }

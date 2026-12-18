@@ -7,6 +7,7 @@ import { getActiveViewingSessionId } from '@/sync/domains/session/activeViewingS
 import { getActiveServerUrl } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { isHostActivelyViewed } from '@/utils/runtime/isRuntimeActive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -19,6 +20,13 @@ import { subscribeActivityLocalNotifications, type ActivityLocalNotificationEven
 import { useDesktopNotificationClickRouting } from './useDesktopNotificationClickRouting';
 import { navigateToLocalNotificationSession } from './navigateToLocalNotificationSession';
 import { usePresentedAgentRequestSettlement } from './usePresentedAgentRequestSettlement';
+import { resolveManagedExternalIdentity } from '@/sync/domains/session/identity/managedExternalIdentity';
+import {
+    rememberManagedNotificationDelivered,
+    wasExternalNotificationDelivered,
+    type ActivityNotificationDeliveryCategory,
+    type ActivityNotificationDeliveryIdentity,
+} from './activityNotificationDedup';
 
 type ActivityLocalNotificationSettings = Readonly<{
     localNotificationsEnabled: boolean;
@@ -31,15 +39,20 @@ type ActivityLocalNotificationSettings = Readonly<{
 
 function useActivityLocalNotificationSettings(): ActivityLocalNotificationSettings {
     const localNotificationsEnabled = useLocalSetting('localNotificationsEnabled');
+    const desktopLocalNotificationsEnabled = useLocalSetting('desktopLocalNotificationsEnabled');
     const localNotificationsShowReady = useLocalSetting('localNotificationsShowReady');
     const localNotificationsShowReadyMessageText = useLocalSetting('localNotificationsShowReadyMessageText');
     const localNotificationsShowRequestMessageText = useLocalSetting('localNotificationsShowRequestMessageText');
     const localNotificationsShowPendingPermissionRequests = useLocalSetting('localNotificationsShowPendingPermissionRequests');
     const localNotificationsShowPendingUserActionRequests = useLocalSetting('localNotificationsShowPendingUserActionRequests');
+    const desktopLocalMode = isDesktopLocalMode();
+    const effectiveLocalNotificationsEnabled = desktopLocalMode
+        ? desktopLocalNotificationsEnabled === true
+        : localNotificationsEnabled !== false;
 
     return React.useMemo(
         () => ({
-            localNotificationsEnabled,
+            localNotificationsEnabled: effectiveLocalNotificationsEnabled,
             localNotificationsShowReady,
             localNotificationsShowReadyMessageText,
             localNotificationsShowRequestMessageText,
@@ -47,7 +60,7 @@ function useActivityLocalNotificationSettings(): ActivityLocalNotificationSettin
             localNotificationsShowPendingUserActionRequests,
         }),
         [
-            localNotificationsEnabled,
+            effectiveLocalNotificationsEnabled,
             localNotificationsShowPendingPermissionRequests,
             localNotificationsShowPendingUserActionRequests,
             localNotificationsShowReady,
@@ -65,6 +78,10 @@ function shouldNotifyForEvent(
         return false;
     }
 
+    if (event.kind === 'external-source') {
+        return true;
+    }
+
     if (event.kind === 'ready') {
         return localSettings.localNotificationsShowReady !== false;
     }
@@ -76,7 +93,32 @@ function shouldNotifyForEvent(
     return localSettings.localNotificationsShowPendingUserActionRequests !== false;
 }
 
+function resolveManagedNotificationDeliveryIdentity(
+    sessionId: string,
+    category: ActivityNotificationDeliveryCategory,
+): ActivityNotificationDeliveryIdentity | null {
+    const session = storage.getState().sessions?.[sessionId];
+    if (!session) return null;
+    const identity = resolveManagedExternalIdentity({
+        metadata: session.metadata,
+        latestTurnId: 'latestTurnId' in session ? session.latestTurnId : null,
+        sessionTurns: 'sessionTurns' in session ? session.sessionTurns : null,
+    });
+    if (!identity.machineId || !identity.sourceAdapter || !identity.nativeSessionId || !identity.providerTurnId) {
+        return null;
+    }
+    return {
+        machineId: identity.machineId,
+        sourceAdapter: identity.sourceAdapter,
+        sessionId: identity.nativeSessionId,
+        runId: identity.providerTurnId,
+    };
+}
+
 function shouldSuppressSameSessionNotification(event: ActivityLocalNotificationEvent): boolean {
+    if (event.kind === 'external-source') {
+        return false;
+    }
     if (getActiveViewingSessionId() !== event.sessionId) {
         return false;
     }
@@ -94,6 +136,9 @@ function shouldSuppressSameSessionNotification(event: ActivityLocalNotificationE
  * tag, so an event-scoped tag shows one notification per event without merging distinct events.
  */
 function resolveWebNotificationTag(event: ActivityLocalNotificationEvent): string | undefined {
+    if (event.kind === 'external-source') {
+        return `happier:external:${event.key}`;
+    }
     if (event.kind === 'agent-request') {
         return `happier:${event.sessionId}:request:${event.occurrenceId ?? event.requestId}`;
     }
@@ -114,8 +159,14 @@ function resolveDocumentHostForegroundBehavior(): ForegroundNotificationBehavior
         return 'full';
     }
     const state = storage.getState();
+    const localSettings = isDesktopLocalMode()
+        ? {
+            ...state.localSettings,
+            localNotificationsEnabled: state.localSettings.desktopLocalNotificationsEnabled === true,
+        }
+        : state.localSettings;
     return resolveForegroundNotificationBehavior({
-        localSettings: state.localSettings,
+        localSettings,
         accountSettings: state.settings,
     });
 }
@@ -138,6 +189,16 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
             const foregroundBehavior = Platform.OS === 'web' ? resolveDocumentHostForegroundBehavior() : 'full';
             if (foregroundBehavior === 'off') {
                 return;
+            }
+
+            if (event.kind !== 'external-source') {
+                const category: ActivityNotificationDeliveryCategory = event.kind === 'ready' ? 'terminal' : 'attention';
+                const identity = resolveManagedNotificationDeliveryIdentity(event.sessionId, category);
+                if (identity) {
+                    // A Hook/plugin reminder may have arrived first for the same provider turn.
+                    if (wasExternalNotificationDelivered(identity, category)) return;
+                    rememberManagedNotificationDelivered(identity, category);
+                }
             }
 
             const session = storage.getState().sessions[event.sessionId];

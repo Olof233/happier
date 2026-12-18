@@ -376,4 +376,179 @@ describe('ExternalSourcesService', () => {
       file: 'sources', id: 'not-a-backup',
     })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
   });
+
+  it('exposes full non-archived history while preserving capsule and manual-end semantics and dropping raw bodies', async () => {
+    const { root } = await fixture();
+    const sources = [
+      { id: 'codex', name: 'Codex', color: '#68A879', adapter: 'codex', enabled: true },
+      { id: 'work-codex', name: 'Work Codex', color: '#123456', adapter: 'codex', enabled: true },
+      { id: 'removed-source', name: 'Removed Source', color: '#445566', adapter: 'codex', enabled: true },
+    ];
+    const repo = new ConfigRepository(root);
+    await repo.initialize();
+    await repo.saveSources(sources);
+    await repo.savePreferences({});
+    let nowMs = 1_700_000_000_000;
+    const archived = new Set(['native-archived', 'work-archived']);
+    const metadataIds = new Set<string>();
+    const service = new ExternalSourcesService(root, {
+      nowMs: () => nowMs,
+      sourceObservation: {
+        codexHome: join(root, 'synthetic-codex-home'),
+        codexMetadataIntervalMs: 0,
+        readCodexMetadata: async (_home, ids) => {
+          for (const id of ids) metadataIds.add(id);
+          return {
+            archives: Object.fromEntries([...ids].map((id) => [id, archived.has(id)])),
+            titles: {},
+          };
+        },
+      },
+    });
+    const occurredAt = nowMs / 1000;
+    const emit = async (name: string, event: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+      const built = makeEvent({
+        sourceId: String(event.sourceId),
+        sessionId: String(event.sessionId),
+        runId: String(event.runId),
+        sequence: Number(event.sequence),
+        kind: event.kind as 'started',
+        occurredAt,
+        eventId: `evt-${name}`,
+      });
+      await writeFile(
+        join(root, 'inbox', `${name}.json`),
+        JSON.stringify({ ...built, ...extra }),
+      );
+    };
+    await mkdir(join(root, 'inbox'), { recursive: true });
+
+    for (const spec of [
+      { key: 'done', sourceId: 'codex', sessionId: 'native-done', runId: 'run-done', terminal: 'completed' },
+      { key: 'failed', sourceId: 'codex', sessionId: 'native-failed', runId: 'run-failed', terminal: 'failed' },
+      { key: 'cancelled', sourceId: 'codex', sessionId: 'native-cancelled', runId: 'run-cancelled', terminal: 'cancelled' },
+      { key: 'archived', sourceId: 'codex', sessionId: 'native-archived', runId: 'run-archived', terminal: 'completed' },
+      { key: 'work', sourceId: 'work-codex', sessionId: 'native-work', runId: 'run-work', terminal: 'completed' },
+      { key: 'work-archived', sourceId: 'work-codex', sessionId: 'work-archived', runId: 'run-work-archived', terminal: 'completed' },
+      { key: 'removed', sourceId: 'removed-source', sessionId: 'native-removed', runId: 'run-removed', terminal: 'completed' },
+    ]) {
+      await emit(`${spec.key}-start`, {
+        sourceId: spec.sourceId, sessionId: spec.sessionId, runId: spec.runId, sequence: 1, kind: 'started',
+      });
+      await emit(`${spec.key}-terminal`, {
+        sourceId: spec.sourceId, sessionId: spec.sessionId, runId: spec.runId, sequence: 2, kind: spec.terminal,
+      }, {
+        body: 'PRIVATE_CHAT_BODY_SECRET',
+        input: 'PRIVATE_TOOL_INPUT_SECRET',
+        chat: 'PRIVATE_CHAT_TRANSCRIPT_SECRET',
+      });
+    }
+    await emit('manual-start', {
+      sourceId: 'codex', sessionId: 'native-manual', runId: 'run-manual', sequence: 1, kind: 'started',
+    });
+    await emit('unread-start', {
+      sourceId: 'codex', sessionId: 'native-unread', runId: 'run-unread', sequence: 1, kind: 'started',
+    });
+
+    // First snapshot establishes the read baseline for the already-finished sessions.
+    const baseline = await service.getSnapshot();
+    if (!baseline.ok) throw new Error('expected snapshot');
+    expect(baseline.sessions.map((session) => session.sessionId)).toEqual(expect.arrayContaining(['native-manual', 'native-unread']));
+    expect(baseline.historySessions?.map((session) => session.sessionId)).toEqual(expect.arrayContaining([
+      'native-done', 'native-failed', 'native-cancelled', 'native-manual', 'native-unread',
+      'native-work', 'native-removed',
+    ]));
+    expect(baseline.historySessions?.some((session) => session.sessionId === 'native-archived')).toBe(false);
+    expect(baseline.historySessions?.some((session) => session.sessionId === 'work-archived')).toBe(false);
+    expect(JSON.stringify(baseline)).not.toContain('PRIVATE_CHAT_BODY_SECRET');
+    expect(JSON.stringify(baseline)).not.toContain('PRIVATE_TOOL_INPUT_SECRET');
+    expect(JSON.stringify(baseline)).not.toContain('PRIVATE_CHAT_TRANSCRIPT_SECRET');
+    const doneRead = baseline.historySessions?.find((session) => session.sessionId === 'native-done');
+    expect(doneRead).toMatchObject({ presentation: 'completed', unread: false });
+    expect(baseline.sessions.some((session) => session.sessionId === 'native-done')).toBe(false);
+
+    // A new completion after the baseline is an unread capsule, appears once in full history,
+    // and reading it clears unread without removing it from history.
+    await emit('unread-done', {
+      sourceId: 'codex', sessionId: 'native-unread', runId: 'run-unread', sequence: 2, kind: 'completed',
+    });
+    nowMs += 1000;
+    const unread = await service.getSnapshot();
+    if (!unread.ok) throw new Error('expected snapshot');
+    expect(unread.sessions.find((session) => session.sessionId === 'native-unread')).toMatchObject({ unread: true });
+    expect(unread.historySessions?.filter((session) => session.sessionId === 'native-unread')).toHaveLength(1);
+    expect(unread.historySessions?.find((session) => session.sessionId === 'native-unread')).toMatchObject({
+      presentation: 'completed',
+      unread: true,
+    });
+    await expect(service.markRead({ sourceId: 'codex', sessionId: 'native-unread', runId: 'run-unread' })).resolves.toEqual({ ok: true });
+    const afterRead = await service.getSnapshot();
+    if (!afterRead.ok) throw new Error('expected snapshot');
+    expect(afterRead.sessions.some((session) => session.sessionId === 'native-unread')).toBe(false);
+    expect(afterRead.historySessions?.find((session) => session.sessionId === 'native-unread')).toMatchObject({
+      presentation: 'completed',
+      unread: false,
+    });
+
+    // Manual end removes the capsule and remains visible in stoppedSessions/history as tracking-ended.
+    await expect(service.manualEnd({ sourceId: 'codex', sessionId: 'native-manual', runId: 'run-manual' })).resolves.toEqual({ ok: true });
+    const stopped = await service.getSnapshot();
+    if (!stopped.ok) throw new Error('expected snapshot');
+    expect(stopped.sessions.some((session) => session.sessionId === 'native-manual')).toBe(false);
+    expect(stopped.stoppedSessions?.find((session) => session.sessionId === 'native-manual')).toMatchObject({
+      presentation: 'tracking-ended',
+      presentationReason: 'manual',
+      unread: false,
+    });
+    expect(stopped.historySessions?.find((session) => session.sessionId === 'native-manual')).toMatchObject({
+      presentation: 'tracking-ended',
+      presentationReason: 'manual',
+      unread: false,
+    });
+
+    // Disabling a source hides its capsules but keeps its non-archived history, while the
+    // last-known archived exclusion still applies. Removing a source keeps history with bounded
+    // fallback source metadata and no secret body fields.
+    await expect(service.saveSources({
+      sources: [
+        { ...sources[0], enabled: true },
+        { ...sources[1], enabled: false },
+        { ...sources[2], enabled: true },
+      ],
+    })).resolves.toEqual({ ok: true });
+    const disabled = await service.getSnapshot();
+    if (!disabled.ok) throw new Error('expected snapshot');
+    expect(disabled.sessions.some((session) => session.sourceId === 'work-codex')).toBe(false);
+    expect(disabled.historySessions?.find((session) => session.sessionId === 'native-work')).toMatchObject({
+      sourceId: 'work-codex',
+      sourceName: 'Work Codex',
+      sourceColor: '#123456',
+      sourceAdapter: 'codex',
+      presentation: 'completed',
+      unread: false,
+    });
+    expect(disabled.historySessions?.some((session) => session.sessionId === 'work-archived')).toBe(false);
+    expect(metadataIds.has('work-archived'));
+
+    await expect(service.saveSources({
+      sources: [
+        { ...sources[0], enabled: true },
+        { ...sources[1], enabled: false },
+      ],
+    })).resolves.toEqual({ ok: true });
+    const removed = await service.getSnapshot();
+    if (!removed.ok) throw new Error('expected snapshot');
+    const removedDto = removed.historySessions?.find((session) => session.sessionId === 'native-removed');
+    expect(removedDto).toMatchObject({
+      sourceId: 'removed-source',
+      sourceName: 'removed-source',
+      sourceAdapter: 'unknown',
+      presentation: 'completed',
+      unread: false,
+    });
+    expect(removedDto?.sourceColor).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(removedDto?.sourceName.length).toBeLessThanOrEqual(200);
+    expect(removedDto?.sourceAdapter.length).toBeLessThanOrEqual(200);
+    expect(JSON.stringify(removed)).not.toContain('PRIVATE_CHAT_BODY_SECRET');
+  });
 });

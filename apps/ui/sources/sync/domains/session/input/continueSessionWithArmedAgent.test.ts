@@ -98,6 +98,69 @@ describe('continueSessionWithArmedAgent', () => {
         });
     });
 
+    it('carries optional structured handoff context only when supplied', async () => {
+        machineRpcWithServerScope.mockResolvedValue({ type: 'accepted', localId: 'local-1' });
+        const handoffContext = {
+            v: 1 as const,
+            goals: [{ text: 'Ship the safe handoff', source: 'user' as const, confirmed: true }],
+            constraints: [{ text: 'Keep credentials local', source: 'user' as const }],
+            decisions: [{ text: 'Stay on this machine', source: 'user' as const, confirmed: true }],
+            nextSteps: [{ text: 'Run the regression suite', source: 'user' as const }],
+            openQuestions: [{ text: 'Do we need Windows packaging?', source: 'user' as const }],
+        };
+
+        await continueSessionWithArmedAgent(submission({ handoffContext }));
+
+        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({ handoffContext }),
+        }));
+        expect(machineRpcWithServerScope.mock.calls[0]?.[0]?.payload).not.toHaveProperty('handoffContextMode');
+
+        machineRpcWithServerScope.mockClear();
+        await continueSessionWithArmedAgent(submission({ handoffContext, handoffContextMode: 'replace' }));
+        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.objectContaining({ handoffContext, handoffContextMode: 'replace' }),
+        }));
+
+        machineRpcWithServerScope.mockClear();
+        await continueSessionWithArmedAgent(submission());
+        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
+            payload: expect.not.objectContaining({ handoffContext: expect.anything() }),
+        }));
+    });
+
+    it('cancels before dispatch without calling the machine or clearing the arm', async () => {
+        const outcome = await continueSessionWithArmedAgent(submission(), {
+            onBeforeTransitionDispatch: () => false,
+        });
+        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(outcome.result).toBeNull();
+        expect(outcome.disposition).toEqual({
+            draft: 'preserve',
+            arm: 'keep',
+            send: 'allow',
+            notice: null,
+        });
+    });
+
+    it('drops an answer that arrives after the session/account scope stopped being current', async () => {
+        let current = true;
+        machineRpcWithServerScope.mockImplementation(async () => {
+            current = false;
+            return { type: 'accepted', localId: 'local-1' };
+        });
+        const outcome = await continueSessionWithArmedAgent(submission(), {
+            isCurrent: () => current,
+        });
+        expect(outcome.result).toBeNull();
+        expect(outcome.disposition).toEqual({
+            draft: 'preserve',
+            arm: 'keep',
+            send: 'allow',
+            notice: null,
+        });
+    });
+
     it('reports an old daemon as a no-effect rejection rather than an unknown outcome', async () => {
         machineRpcWithServerScope.mockRejectedValue(rpcError('RPC_METHOD_NOT_AVAILABLE'));
 
