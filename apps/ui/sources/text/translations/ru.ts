@@ -858,6 +858,8 @@ export const ru: TranslationStructure = {
         codeNotFound: 'Мы пока не нашли этот код. Если вы только что завершили оформление, попробуйте ещё раз через минуту.',
         codeConflict: 'У этого аккаунта уже есть другой код сторонника.',
         thanksTitle: 'Спасибо.',
+        thanksAgainTitle: 'Спасибо ещё раз.',
+        thanksNumberPending: 'Ваш номер появится на карте, как только магазин подтвердит покупку.',
         thanksNumberLine: ({ number }: { number: string }) => `Сторонник № ${number}`,
         thanksBody: ({ number }: { number: string }) => `Ваш номер сторонника — ${number}. Набор остаётся у вас навсегда.`,
         contributorHeadline: 'Участник Happier',
@@ -2372,6 +2374,7 @@ export const ru: TranslationStructure = {
     systemTaskCurrentStepLabel: "Текущий шаг",
     systemTaskLatestUpdateLabel: "Последнее обновление",
     systemTaskBridgeUnavailable: "Системные задачи пока недоступны в этой сборке.",
+    desktopSetupHelperMissing: "Happier Desktop не нашёл встроенную программу настройки (hsetup). Откройте установленное приложение. Если ошибка повторится, запустите официальный установщик ещё раз.",
     systemTaskStartFailed: "Не удалось запустить системную задачу.",
     appearance: "Внешний вид",
     appearanceSubtitle: "Настройка внешнего вида приложения",
@@ -2773,8 +2776,8 @@ export const ru: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolved: ${resolved}`,
       },
       accountMismatch: {
-        title: "Несоответствие аккаунта (UI vs демон)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Демон: ${machine}`,
+        title: "Приложение и CLI используют разные учётные записи",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Приложение: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Убедитесь, что UI и CLI входят в один и тот же аккаунт на одном сервере.",
           cliReauth: "В CLI: выйдите и заново выполните авторизацию на нужном сервере.",
@@ -11526,6 +11529,13 @@ settingsSession: {
       codeCopied: "Код скопирован",
       copyFailed: "Ошибка копирования",
       mermaidRenderFailed: "Не удалось отобразить диаграмму mermaid",
+      mermaidViewer: {
+          title: "Диаграмма Mermaid",
+          open: "Развернуть диаграмму",
+          fit: "Вписать диаграмму в экран",
+          zoomIn: "Увеличить",
+          zoomOut: "Уменьшить",
+      },
       table: {
           open: "Открыть таблицу",
           copyCsv: "Копировать как CSV",

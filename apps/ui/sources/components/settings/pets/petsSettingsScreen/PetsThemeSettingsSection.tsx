@@ -4,7 +4,7 @@ import { ThemeSelectionDropdown, type ThemeSelectionOption } from '@/components/
 import { useApplyThemeSelection } from '@/components/settings/appearance/useApplyThemeSelection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useLocalSettingMutable, useThemeProfilesMutable } from '@/sync/domains/state/storage';
+import { useLocalSetting, useThemeProfilesMutable } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import {
     DEFAULT_THEME_PROFILES_LOCAL_STATE,
@@ -12,30 +12,26 @@ import {
 } from '@/theme/profiles/themeProfilePersistence';
 
 export function PetsThemeSettingsSection(): React.ReactElement {
-    const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
+    const themePreference = useLocalSetting('themePreference');
     const [themeProfiles, setThemeProfiles] = useThemeProfilesMutable();
     const reduceMotion = useReducedMotionPreference();
     const [open, setOpen] = React.useState(false);
     const safeThemeProfiles = themeProfiles ?? DEFAULT_THEME_PROFILES_LOCAL_STATE;
-    const applyThemeSelection = useApplyThemeSelection({
-        themePreference,
-        setThemePreference,
-        setThemeProfiles,
-        reduceMotion,
-    });
+    const applyThemeSelection = useApplyThemeSelection({ themePreference, setThemeProfiles, reduceMotion });
 
     const selectCurrentTheme = React.useCallback((option: ThemeSelectionOption) => {
         if (option.kind === 'adaptive') {
-            applyThemeSelection('adaptive', safeThemeProfiles);
+            applyThemeSelection(safeThemeProfiles, 'adaptive');
             return;
         }
+
         applyThemeSelection(
-            option.preferredMode,
             setActiveThemeProfileForMode(
                 safeThemeProfiles,
                 option.preferredMode,
                 option.kind === 'base' ? null : option.id,
             ),
+            option.preferredMode,
         );
     }, [applyThemeSelection, safeThemeProfiles]);
 

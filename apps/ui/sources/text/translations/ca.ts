@@ -829,6 +829,8 @@ export const ca: TranslationStructure = {
         codeNotFound: 'Encara no trobem aquest codi. Si acabes de completar la compra, torna-ho a provar d’aquí a un minut.',
         codeConflict: 'Aquest compte ja té un altre codi de col·laborador.',
         thanksTitle: 'Gràcies.',
+        thanksAgainTitle: 'Gràcies, de nou.',
+        thanksNumberPending: 'El teu número apareixerà al teu passi tan bon punt la botiga confirmi la compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Col·laborador núm. ${number}`,
         thanksBody: ({ number }: { number: string }) => `Ets el col·laborador núm. ${number}. El paquet és teu per sempre.`,
         contributorHeadline: 'Col·laborador de Happier',
@@ -2300,6 +2302,7 @@ export const ca: TranslationStructure = {
         systemTaskCurrentStepLabel: 'Pas actual',
         systemTaskLatestUpdateLabel: 'Última actualització',
         systemTaskBridgeUnavailable: 'Les tasques del sistema encara no estan disponibles en aquesta compilació.',
+        desktopSetupHelperMissing: "Happier Desktop no troba l’eina de configuració inclosa (hsetup). Obre l’aplicació instal·lada. Si el problema persisteix, torna a executar l’instal·lador oficial.",
         systemTaskStartFailed: 'No s’ha pogut iniciar la tasca del sistema.',
         appearance: 'Aparença',
         appearanceSubtitle: 'Personalitza l\'aspecte de l\'aplicació',
@@ -2687,8 +2690,8 @@ export const ca: TranslationStructure = {
                     `settings.json: ${settings} • resolt: ${resolved}`,
             },
             accountMismatch: {
-                title: 'Desajust de compte (UI vs dimoni)',
-                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Dimoni: ${machine}`,
+                title: "L’aplicació i la CLI fan servir comptes diferents",
+                subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Aplicació: ${ui} • CLI: ${machine}`,
                 steps: {
                     signInSameAccount: 'Assegura\'t que UI i CLI estan connectats al mateix compte i servidor.',
                     cliReauth: 'Al CLI: tanca sessió i autentica\'t de nou al servidor correcte.',
@@ -10889,6 +10892,13 @@ settingsSession: {
           codeCopied: 'Codi copiat',
           copyFailed: 'Error al copiar',
           mermaidRenderFailed: 'Error al renderitzar el diagrama mermaid',
+          mermaidViewer: {
+              title: "Diagrama Mermaid",
+              open: "Amplia el diagrama",
+              fit: "Ajusta el diagrama a la pantalla",
+              zoomIn: "Apropa",
+              zoomOut: "Allunya",
+          },
           table: {
               open: 'Obre la taula',
               copyCsv: 'Copia com a CSV',

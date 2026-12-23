@@ -888,6 +888,8 @@ export const pt: TranslationStructure = {
         codeNotFound: 'Ainda não encontramos esse código. Se você acabou de concluir a compra, tente de novo em um minuto.',
         codeConflict: 'Esta conta já tem outro código de apoiador.',
         thanksTitle: 'Obrigado.',
+        thanksAgainTitle: 'Obrigado, mais uma vez.',
+        thanksNumberPending: 'Seu número aparecerá no seu passe assim que a loja confirmar sua compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Apoiador Nº ${number}`,
         thanksBody: ({ number }: { number: string }) => `Você é o apoiador Nº ${number}. O pacote é seu para sempre.`,
         contributorHeadline: 'Colaborador do Happier',
@@ -2528,6 +2530,7 @@ export const pt: TranslationStructure = {
     systemTaskCurrentStepLabel: "Etapa atual",
     systemTaskLatestUpdateLabel: "Última atualização",
     systemTaskBridgeUnavailable: "As tarefas do sistema ainda não estão disponíveis nesta build.",
+    desktopSetupHelperMissing: "O Happier Desktop não encontrou a ferramenta de configuração incluída (hsetup). Abra o aplicativo instalado. Se o problema persistir, execute o instalador oficial novamente.",
     systemTaskStartFailed: "Não foi possível iniciar a tarefa do sistema.",
     appearance: "Aparência",
     appearanceSubtitle: "Personalize a aparência do aplicativo",
@@ -2939,8 +2942,8 @@ export const pt: TranslationStructure = {
         subtitle: ({ settings, resolved }: { settings: string; resolved: string }) => `settings.json: ${settings} • resolvido: ${resolved}`,
       },
       accountMismatch: {
-        title: "Incompatibilidade de conta (UI vs daemon)",
-        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `UI: ${ui} • Daemon: ${machine}`,
+        title: "O aplicativo e a CLI usam contas diferentes",
+        subtitle: ({ ui, machine }: { ui: string; machine: string }) => `Aplicativo: ${ui} • CLI: ${machine}`,
         steps: {
           signInSameAccount: "Garanta que UI e CLI estejam na mesma conta no mesmo servidor.",
           cliReauth: "No CLI: saia e autentique novamente no servidor correto.",
@@ -11726,6 +11729,13 @@ settingsSession: {
       codeCopied: "Código copiado",
       copyFailed: "Falha ao copiar",
       mermaidRenderFailed: "Falha ao renderizar diagrama mermaid",
+      mermaidViewer: {
+          title: "Diagrama Mermaid",
+          open: "Expandir diagrama",
+          fit: "Ajustar diagrama à tela",
+          zoomIn: "Ampliar",
+          zoomOut: "Reduzir",
+      },
       table: {
           open: "Abrir tabela",
           copyCsv: "Copiar como CSV",

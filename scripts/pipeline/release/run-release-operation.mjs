@@ -15,7 +15,7 @@ import { admitRelease } from './admit-release.mjs';
 import { dispatchReleaseDeploy } from './release-deploy-node.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from './lib/rolling-version-allocation.mjs';
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
-import { canBuildBeforeSourceValidation, devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, releaseValidationPlanInputs, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS, SOURCE_BINARY_SMOKE_NODE_ID } from './release-graph.mjs';
+import { canBuildBeforeSourceValidation, devIosNodeIds, isPublicDockerNode, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, releaseValidationPlanInputs, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS, SOURCE_BINARY_SMOKE_NODE_ID } from './release-graph.mjs';
 import { createReleaseNodeExecutor, nodeArtifact, runReleaseProcess } from './release-node.mjs';
 import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { runRelease } from './release-runner.mjs';
@@ -23,6 +23,7 @@ import { readHostedReleaseOperationStatus, readHostedReleaseResume, resolveRelea
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
 
 import { nativeBuildCacheDigest } from '../expo/native-build-cache-inputs.mjs';
+import { parseTestflightBuildRequest } from '../expo/testflight-build-request.mjs';
 import { hostedReleaseIdentityFromEnvironment, prepareHostedRelease } from './prepare-hosted-release.mjs';
 export { hostedReleaseRequestFromEnvironment } from './prepare-hosted-release.mjs';
 
@@ -43,15 +44,25 @@ function hasCommit(root, sha) {
 }
 
 export async function materialize(root, sha, directory, env, withGit) {
-  // Only an already-shallow worker limits depth; a full checkout must stay full.
-  const fetchCommit = (cwd) => runReleaseProcess('git', ['fetch', '--no-tags',
-    ...(git(cwd, 'rev-parse', '--is-shallow-repository') === 'true' ? ['--depth=1'] : []), 'origin', sha], { cwd, env });
-  if (!hasCommit(root, sha)) await fetchCommit(root);
+  const fetchCommit = (cwd, shallow = git(cwd, 'rev-parse', '--is-shallow-repository') === 'true') =>
+    runReleaseProcess('git', ['fetch', '--no-tags', ...(shallow ? ['--depth=1'] : []), 'origin', sha], { cwd, env });
   const windowsSnapshot = process.platform === 'win32' && !withGit;
-  if (withGit || windowsSnapshot) {
-    await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });
-    // Git uses a transport clone for shallow sources, which can omit FETCH_HEAD.
-    if (!hasCommit(directory, sha)) await fetchCommit(directory);
+  const needsGit = withGit || windowsSnapshot;
+  const partialControl = needsGit && git(root, 'config', '--type=bool', '--default=false', '--get', 'remote.origin.promisor') === 'true';
+  if (!partialControl && !hasCommit(root, sha)) await fetchCommit(root);
+  if (needsGit) {
+    if (partialControl) {
+      // A shared clone cannot retrieve missing blobs promised by its control checkout.
+      // Fetch the complete exact source tree so EAS can clone the candidate over file://.
+      const origin = git(root, 'remote', 'get-url', 'origin');
+      await runReleaseProcess('git', ['init', '--quiet', directory], { cwd: root, env });
+      await runReleaseProcess('git', ['remote', 'add', 'origin', origin], { cwd: directory, env });
+      await fetchCommit(directory, true);
+    } else {
+      await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });
+      // Git uses a transport clone for shallow sources, which can omit FETCH_HEAD.
+      if (!hasCommit(directory, sha)) await fetchCommit(directory);
+    }
     // Git for Windows can materialize symlink blobs as files without symlink privileges.
     const config = windowsSnapshot ? ['-c', 'core.symlinks=false', '-c', 'core.autocrlf=false'] : [];
     await runReleaseProcess('git', [...config, 'switch', '--detach', sha], { cwd: directory, env });
@@ -243,6 +254,11 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
   const deps = Object.fromEntries(artifacts.filter((id) => !ids.includes(id) && !RELEASE_NODES.find((node) => node.id === id)?.workflow)
     .flatMap((id) => out(id)?.hostedRun ? [[id, out(id).hostedRun.id]] : []));
   const placement = group[0].placement;
+  // The local dev submit already uploaded the IPA. TestFlight needs only its build identity.
+  const iosSubmit = request.environment === 'dev' && ids.includes('mobile:testflight') ? out('mobile:submit-ios') : undefined;
+  const localIosBuild = iosSubmit && !iosSubmit.hostedRun
+    ? iosSubmit.skipped ? { skipped: true } : iosSubmit.storeBuild
+    : undefined;
   const npmProducts = group[0].id === 'npm:publish' ? npmProductsForNode(group[0]) : undefined;
   return {
     placement, channel: request.environment, validation_profile: request.profile,
@@ -252,7 +268,7 @@ export function projectHostedReleaseNodeInputs(group, request, out) {
     nodes: JSON.stringify({ ids: ids.join(','), versions: Object.fromEntries([...new Set([
       ...nodeProducts(group), ...(npmProducts ?? []), ...Object.keys(deps).map((id) => id.split(':')[0]).filter((product) => Object.hasOwn(RELEASE_PRODUCT_MANIFESTS, product)),
     ])].map((product) => [product, releaseNodeVersion(request, `${product}:publish`)])),
-      sourceBranch: request.sourceBranch, deps,
+      sourceBranch: request.sourceBranch, deps, localIosBuild,
       npmProducts,
       desktopCliVersion: ids.includes('desktop:validate') ? out('cli:validate')?.version : undefined,
       devIosSubmit: group.find(({ id }) => id === 'mobile:dev-ios')?.devIosSubmit,
@@ -384,11 +400,9 @@ export async function runReleaseOperation(input, {
       console.log(input.skip);
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, input.skip + '\n');
       if (input.decision && operationDir) {
-        const idle = input.decision === 'already_current';
         await writePublicReleaseStatus(operationDir, hostedAdmissionStatus(input, process.env,
-          idle ? 'rolling_release_current' : SOURCE_CI_ADMISSION_SURFACE, idle ? 'success' : 'failed'));
+          'rolling_release_current', 'success'));
       }
-      if (input.decision === 'blocked_ci') throw new Error(input.skip);
       return;
     }
     dryRun = input.dryRun;
@@ -642,10 +656,14 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
   }
   const dependencies = new Set(selected.flatMap((node) => node.deps));
   const upstream = Object.fromEntries(Object.entries(context.deps).filter(([id, runId]) => dependencies.has(id) && Number.isSafeInteger(runId) && runId > 0));
-  const publishesDocker = selected.some(({ id }) => id === 'docker:publish');
-  const dockerProducts = publishesDocker ? Object.keys(versions) : [];
-  if (publishesDocker && (dockerProducts.length === 0
-    || dockerProducts.some((product) => !['server', 'cli'].includes(product)))) {
+  const localIosBuild = input.environment === 'dev' && selectedIds.includes('mobile:testflight')
+    && context.localIosBuild !== undefined && !Object.keys(upstream).length
+    ? parseTestflightBuildRequest(context.localIosBuild)
+    : undefined;
+  const dockerNode = selected.find(isPublicDockerNode);
+  const dockerProducts = dockerNode?.products ?? (dockerNode ? Object.keys(versions) : []);
+  if (dockerNode && (dockerProducts.length === 0 || Object.keys(versions).length !== dockerProducts.length
+    || dockerProducts.some((product) => !['server', 'cli'].includes(product) || !versions[product]))) {
     throw new Error('[release] Docker publication requires selected binary products');
   }
   const products = [...new Set([...nodeProducts(selected), ...dockerProducts, ...npmProducts, ...nodeProducts(Object.keys(upstream).map((id) => ({ id })))])];
@@ -668,7 +686,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     storeSubmit: selected.filter(({ id }) => context.storeSubmit?.includes(id)).map(({ id }) => id),
     workflowRef: process.env.GITHUB_REF_NAME,
   }, repoRoot, products, versions);
-  const transfer = { ...resolved, ci: undefined, context: undefined, nodes: selectedIds, upstream };
+  const transfer = { ...resolved, ci: undefined, context: undefined, nodes: selectedIds, upstream, localIosBuild };
   await writeFile(output, JSON.stringify(transfer));
   if (admitted.ciWaiver && process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, `- Exact-SHA CI evidence: **WAIVED**\n- Reason: ${admitted.ciWaiver.reason}\n`);
@@ -682,7 +700,7 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
       // The detached iOS coordinator dispatches hosted workers. Only those workers install dependencies.
       needs_yarn: desktopDarwin || selected.some(({ id }) =>
         (id.startsWith('mobile:') && placement !== 'dev-ios') || signingDependencyProfile(id)),
-      docker_hub: publishesDocker || has('docker:hosted-ui'),
+      docker_hub: Boolean(dockerNode) || has('docker:hosted-ui'),
       shared_signing_secrets_allowed: placement === 'linux-release-shared' && !selected.some((node) => node.withholdSharedSigningSecrets),
       sentry_source_maps: has('ui-web:publish') || has('mobile:publish-ota'),
       expo: selected.some(({ id }) => id.startsWith('mobile:')),

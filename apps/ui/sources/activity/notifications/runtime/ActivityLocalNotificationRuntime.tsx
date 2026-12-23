@@ -2,10 +2,13 @@ import * as React from 'react';
 
 import { Platform } from 'react-native';
 
-import { storage, useLocalSetting } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storage';
+import { isBrowserLocalSettingsRuntime, loadLocalSettings } from '@/sync/domains/state/persistence';
+import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { getActiveViewingSessionId } from '@/sync/domains/session/activeViewingSession';
-import { getActiveServerUrl } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerUrl, resolveServerProfileScopeIdForIdentifier, subscribeActiveServer } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { randomUUID } from '@/platform/randomUUID';
 import { isTauriDesktop } from '@/utils/platform/tauri';
 import { isDesktopLocalMode } from '@/utils/platform/desktopLocalMode';
 import { isHostActivelyViewed } from '@/utils/runtime/isRuntimeActive';
@@ -16,6 +19,7 @@ import { resolveForegroundNotificationBehavior, type ForegroundNotificationBehav
 import { sendExpoLocalNotification } from '../channels/sendExpoLocalNotification';
 import { sendTauriLocalNotification } from '../channels/sendTauriLocalNotification';
 import { sendWebLocalNotification } from '../channels/sendWebLocalNotification';
+import { hasFocusedWebNotificationTab, publishWebFocusedTabPresence } from './webFocusedTabPresence';
 import { subscribeActivityLocalNotifications, type ActivityLocalNotificationEvent } from './activityLocalNotificationBus';
 import { useDesktopNotificationClickRouting } from './useDesktopNotificationClickRouting';
 import { navigateToLocalNotificationSession } from './navigateToLocalNotificationSession';
@@ -28,50 +32,8 @@ import {
     type ActivityNotificationDeliveryIdentity,
 } from './activityNotificationDedup';
 
-type ActivityLocalNotificationSettings = Readonly<{
-    localNotificationsEnabled: boolean;
-    localNotificationsShowReady: boolean;
-    localNotificationsShowReadyMessageText: boolean;
-    localNotificationsShowRequestMessageText: boolean;
-    localNotificationsShowPendingPermissionRequests: boolean;
-    localNotificationsShowPendingUserActionRequests: boolean;
-}>;
-
-function useActivityLocalNotificationSettings(): ActivityLocalNotificationSettings {
-    const localNotificationsEnabled = useLocalSetting('localNotificationsEnabled');
-    const desktopLocalNotificationsEnabled = useLocalSetting('desktopLocalNotificationsEnabled');
-    const localNotificationsShowReady = useLocalSetting('localNotificationsShowReady');
-    const localNotificationsShowReadyMessageText = useLocalSetting('localNotificationsShowReadyMessageText');
-    const localNotificationsShowRequestMessageText = useLocalSetting('localNotificationsShowRequestMessageText');
-    const localNotificationsShowPendingPermissionRequests = useLocalSetting('localNotificationsShowPendingPermissionRequests');
-    const localNotificationsShowPendingUserActionRequests = useLocalSetting('localNotificationsShowPendingUserActionRequests');
-    const desktopLocalMode = isDesktopLocalMode();
-    const effectiveLocalNotificationsEnabled = desktopLocalMode
-        ? desktopLocalNotificationsEnabled === true
-        : localNotificationsEnabled !== false;
-
-    return React.useMemo(
-        () => ({
-            localNotificationsEnabled: effectiveLocalNotificationsEnabled,
-            localNotificationsShowReady,
-            localNotificationsShowReadyMessageText,
-            localNotificationsShowRequestMessageText,
-            localNotificationsShowPendingPermissionRequests,
-            localNotificationsShowPendingUserActionRequests,
-        }),
-        [
-            effectiveLocalNotificationsEnabled,
-            localNotificationsShowPendingPermissionRequests,
-            localNotificationsShowPendingUserActionRequests,
-            localNotificationsShowReady,
-            localNotificationsShowReadyMessageText,
-            localNotificationsShowRequestMessageText,
-        ],
-    );
-}
-
 function shouldNotifyForEvent(
-    localSettings: ActivityLocalNotificationSettings,
+    localSettings: LocalSettings,
     event: ActivityLocalNotificationEvent,
 ): boolean {
     if (localSettings.localNotificationsEnabled === false) {
@@ -123,61 +85,98 @@ function shouldSuppressSameSessionNotification(event: ActivityLocalNotificationE
         return false;
     }
 
-    // A browser tab or the desktop app can keep a session open while the person works elsewhere.
+    // Browser web notifies for the open session too (subject to the in-app notification setting).
+    // The desktop app keeps same-session suppression while its window is actively viewed.
     if (Platform.OS === 'web') {
-        return isHostActivelyViewed();
+        return isTauriDesktop() && isHostActivelyViewed();
     }
 
     return true;
 }
 
 /**
- * Every open tab delivers the same event, and the browser replaces a notification with the same
- * tag, so an event-scoped tag shows one notification per event without merging distinct events.
+ * Tabs may receive the same event within one Home Account. Include that audience in the browser's
+ * replacement key so an occurrence in a shared Session stays distinct across Accounts.
  */
-function resolveWebNotificationTag(event: ActivityLocalNotificationEvent): string | undefined {
+function resolveWebNotificationTag(
+    event: ActivityLocalNotificationEvent,
+    scope: ReturnType<typeof readBrowserNotificationScope>,
+    serverUrl: string,
+): string | undefined {
     if (event.kind === 'external-source') {
         return `happier:external:${event.key}`;
     }
+    const address = [scope?.serverId ?? serverUrl, scope?.accountId ?? null, event.sessionId];
     if (event.kind === 'agent-request') {
-        return `happier:${event.sessionId}:request:${event.occurrenceId ?? event.requestId}`;
+        return JSON.stringify([...address, 'request', event.occurrenceId ?? event.requestId]);
     }
 
     if (event.readyEventSeq !== undefined) {
-        return `happier:${event.sessionId}:ready:seq:${event.readyEventSeq}`;
+        return JSON.stringify([...address, 'ready', event.readyEventSeq]);
     }
     const lastMessageId = event.messages?.at(-1)?.id;
-    return lastMessageId ? `happier:${event.sessionId}:ready:${lastMessageId}` : undefined;
+    return lastMessageId ? JSON.stringify([...address, 'ready', lastMessageId]) : undefined;
 }
 
 /**
- * The in-app choice applies while someone is using this browser tab or desktop window. Native
- * applies the same choice from its Expo foreground handler.
+ * The in-app choice applies while someone is using this browser tab or desktop window, or while
+ * a browser tab for the same server and account is actively focused. Native applies it via Expo.
  */
-function resolveDocumentHostForegroundBehavior(): ForegroundNotificationBehavior {
-    if (!isHostActivelyViewed()) {
-        return 'full';
-    }
-    const state = storage.getState();
-    const localSettings = isDesktopLocalMode()
-        ? {
-            ...state.localSettings,
-            localNotificationsEnabled: state.localSettings.desktopLocalNotificationsEnabled === true,
-        }
-        : state.localSettings;
+function resolveDocumentHostForegroundBehavior(
+    localSettings: LocalSettings,
+    accountSettings: ReturnType<typeof storage.getState>['settings'],
+    scope: ReturnType<typeof readBrowserNotificationScope>,
+    browserTabId: string,
+): ForegroundNotificationBehavior {
+    const hasFocusedHost = isHostActivelyViewed()
+        || (scope !== null && !isTauriDesktop() && hasFocusedWebNotificationTab(scope, browserTabId));
+    if (!hasFocusedHost) return 'full';
+
     return resolveForegroundNotificationBehavior({
         localSettings,
-        accountSettings: state.settings,
+        accountSettings,
     });
 }
 
+function readBrowserNotificationScope() {
+    const scope = getActiveServerAccountScope();
+    return scope ? { ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) } : null;
+}
+
 export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
-    const localSettings = useActivityLocalNotificationSettings();
     const reconcilePresentedRequests = usePresentedAgentRequestSettlement();
+    const browserTabId = React.useMemo(() => randomUUID(), []);
     useDesktopNotificationClickRouting();
 
     React.useEffect(() => {
+        if (Platform.OS !== 'web' || isTauriDesktop()) {
+            return;
+        }
+        const publisher = publishWebFocusedTabPresence({
+            tabId: browserTabId,
+            readScope: readBrowserNotificationScope,
+        });
+        const unsubscribeServer = subscribeActiveServer(publisher.syncNow);
+        const unsubscribeProfileScope = storage.subscribe((state, previous) => {
+            if (state.profileScope?.serverId !== previous.profileScope?.serverId
+                || state.profileScope?.accountId !== previous.profileScope?.accountId) {
+                publisher.syncNow();
+            }
+        });
+        return () => {
+            unsubscribeProfileScope();
+            unsubscribeServer();
+            publisher.dispose();
+        };
+    }, [browserTabId]);
+
+    React.useEffect(() => {
         return subscribeActivityLocalNotifications((event) => {
+            const state = storage.getState();
+            const settings = isBrowserLocalSettingsRuntime() ? loadLocalSettings() : state.localSettings;
+            const localSettings = isDesktopLocalMode()
+                ? { ...settings, localNotificationsEnabled: settings.desktopLocalNotificationsEnabled === true }
+                : settings;
             if (!shouldNotifyForEvent(localSettings, event)) {
                 return;
             }
@@ -186,7 +185,10 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
                 return;
             }
 
-            const foregroundBehavior = Platform.OS === 'web' ? resolveDocumentHostForegroundBehavior() : 'full';
+            const scope = readBrowserNotificationScope();
+            const foregroundBehavior = Platform.OS === 'web'
+                ? resolveDocumentHostForegroundBehavior(localSettings, state.settings, scope, browserTabId)
+                : 'full';
             if (foregroundBehavior === 'off') {
                 return;
             }
@@ -201,12 +203,13 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
                 }
             }
 
-            const session = storage.getState().sessions[event.sessionId];
+            const serverUrl = getActiveServerUrl();
+            const session = state.sessions[event.sessionId] ?? state.sessionListRenderables?.[event.sessionId];
             const notification = buildActivityLocalNotificationContent({
                 event,
                 session,
-                serverUrl: getActiveServerUrl(),
-                accountId: getActiveServerAccountScope()?.accountId,
+                serverUrl,
+                accountId: scope?.accountId,
                 includeReadyMessageText: localSettings.localNotificationsShowReadyMessageText !== false,
                 includeRequestMessageText: localSettings.localNotificationsShowRequestMessageText !== false,
             });
@@ -224,7 +227,7 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
                 fireAndForget(sendWebLocalNotification({
                     title: notification.title,
                     body: notification.body,
-                    tag: resolveWebNotificationTag(event),
+                    tag: resolveWebNotificationTag(event, scope, serverUrl),
                     silent: foregroundBehavior === 'silent',
                     onClick: () => {
                         fireAndForget(navigateToLocalNotificationSession(notification.data, () => false), { tag: 'notificationSessionNavigation' });
@@ -241,7 +244,7 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
                 channelId: notification.expo.channelId,
             }).then(reconcilePresentedRequests), { tag: 'ActivityLocalNotificationRuntime.sendExpoLocalNotification' });
         });
-    }, [localSettings, reconcilePresentedRequests]);
+    }, [browserTabId, reconcilePresentedRequests]);
 
     return null;
 }

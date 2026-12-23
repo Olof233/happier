@@ -7,6 +7,7 @@ import {
     saveLocalPetSourcesBySourceKey,
     saveLocalSettings,
 } from '@/sync/domains/state/persistence';
+import { LOCAL_NOTIFICATION_SETTING_KEYS } from '@/sync/domains/settings/registry/local/localSettingDefinitions';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { useApplyLocalSettings } from '@/sync/store/settingsWriters';
 import { trackLogout } from '@/track';
@@ -88,7 +89,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         // screen reads it via useLocalSetting('hasCompletedAuthOnce') to swap to
         // the warmer "Good to have you back" copy on subsequent visits.
         if (!loadLocalSettings().hasCompletedAuthOnce) {
-            applyLocalSettings({ hasCompletedAuthOnce: true });
+            await applyLocalSettings({ hasCompletedAuthOnce: true });
         }
         setCredentials(newCredentials);
         setIsAuthenticated(true);
@@ -122,7 +123,11 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         const preservedLocalPetSources = Object.fromEntries(
             Object.entries(currentLocalPetSources).filter(([, source]) => source.desktopLocal === true),
         );
-        await clearPersistence();
+        await clearPersistence({ retainDevicePreferences: true });
+        const retained = loadLocalSettings();
+        for (const key of LOCAL_NOTIFICATION_SETTING_KEYS) {
+            Object.assign(preservedLocalSettings, { [key]: retained[key] });
+        }
         saveLocalSettings(preservedLocalSettings);
         if (Object.keys(preservedLocalPetSources).length > 0) {
             saveLocalPetSourcesBySourceKey(preservedLocalPetSources);
